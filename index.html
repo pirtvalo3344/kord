@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kord — Canlı Discord Klonu (Firebase + Agora)</title>
+  <title>Kord — Canlı Discord Klonu (Firebase + Jitsi)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <!-- Firebase Compat SDK v10 -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-  <!-- Agora RTC Web SDK v4 -->
-  <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.22.0.js"></script>
+  <!-- Jitsi Meet External API (gerçek ses, kamera ve ekran paylaşımı) -->
+  <script src="https://meet.ffmuc.net/external_api.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
@@ -132,7 +132,7 @@
           <i data-lucide="message-square-text" class="w-7 h-7"></i>
         </div>
         <h1 class="text-2xl font-bold text-[#f2f3f5]">Kord'a Hoş Geldin</h1>
-        <p class="text-[13px] text-[#b5bac1] mt-1">Firebase + Agora HD sesli arama ve ekran paylaşımı</p>
+        <p class="text-[13px] text-[#b5bac1] mt-1">Firebase canlı sohbet + Jitsi HD sesli/görüntülü arama</p>
       </div>
 
       <!-- Auth Tabs -->
@@ -342,20 +342,26 @@
       </header>
 
       <!-- Active WebRTC Call Stage -->
-      <section id="voice-stage" class="hidden bg-[#1e1f22] border-b border-[#111214] p-4 flex flex-col items-center justify-center gap-3 shrink-0" style="min-height: 220px; max-height: 58%;">
+      <section id="voice-stage" class="hidden bg-[#1e1f22] border-b border-[#111214] p-4 flex flex-col items-center justify-center gap-3 shrink-0" style="min-height: 380px; max-height: 68%;">
         <div class="w-full flex items-center justify-between">
           <div class="flex items-center gap-2 min-w-0">
             <span class="w-2.5 h-2.5 rounded-full bg-[#23a559] animate-pulse shrink-0"></span>
             <h2 id="voice-stage-title" class="text-sm font-semibold text-white truncate">Sesli Oda</h2>
-            <span class="text-[11px] px-2 py-0.5 rounded bg-[#23a559]/20 text-[#23a559] font-medium shrink-0">Agora HD</span>
+            <span class="text-[11px] px-2 py-0.5 rounded bg-[#23a559]/20 text-[#23a559] font-medium shrink-0">Jitsi HD</span>
           </div>
           <div class="flex items-center gap-1.5">
-            <button id="btn-voice-reconnect" title="WebRTC bağlantısını yenile" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Yeniden Bağlan</button>
+            <select id="jitsi-domain-select" title="Jitsi sunucusu" class="text-xs px-2 py-1 rounded bg-[#2b2d31] text-[#dbdee1] border border-[#3f4147] cursor-pointer focus:outline-none">
+              <option value="meet.ffmuc.net">ffmuc.net (Girişsiz)</option>
+              <option value="meet.jit.si">meet.jit.si</option>
+              <option value="jitsi.riot.im">jitsi.riot.im</option>
+            </select>
+            <button id="btn-voice-reconnect" title="Bağlantıyı yenile" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Yeniden Bağlan</button>
             <button id="btn-voice-minimize" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Küçült</button>
           </div>
         </div>
 
-        <div id="voice-participants" class="flex flex-wrap items-center justify-center gap-3 w-full overflow-y-auto py-1"></div>
+        <div id="jitsi-container" class="w-full rounded-lg overflow-hidden bg-black border border-[#3f4147]/60" style="height: 340px;"></div>
+        <div id="voice-participants" class="hidden"></div>
         <div id="remote-audio-container" class="hidden"></div>
 
         <div class="flex flex-col items-center gap-2">
@@ -475,8 +481,8 @@
         measurementId: "G-X2T5N5HQQ2"
       };
 
-      // Kullanıcının sağladığı canlı Agora App ID
-      const AGORA_APP_ID = "ddc030754a2b4b28b1b000f0aa60ef9d";
+      let jitsiDomain = 'meet.ffmuc.net';
+      let jitsiApi = null;
 
       const AVATAR_COLORS = ['#5865f2', '#23a559', '#eb459e', '#f0b232', '#00a8fc', '#9b59b6', '#e67e22'];
       const QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '🎉', '😮', '😢', '👀', '🚀', '✨', '💯', '🎮', '💻', '☕', '🤝', '🙌', '😎', '🤔', '👏', '💀', '🥹', '✅', '⚡', '🎶'];
@@ -1631,35 +1637,41 @@
       }
 
       // ============================================================
-      // 8) AGORA RTC ENGINE (Ses + Kamera + Ekran Paylaşımı)
+      // 8) JITSI MEET ENGINE (Gerçek Ses + Kamera + Ekran Paylaşımı)
       // ============================================================
       function setVoiceDiag(msg) {
         const el = $('mic-hint');
         if (el) el.textContent = msg;
       }
 
-      function baseUidOf(agoraUid) {
-        const s = String(agoraUid || '');
-        return s.endsWith('_scr') ? s.slice(0, -4) : (s.endsWith('_screen') ? s.slice(0, -7) : s);
-      }
-
-      // Agora channel names must be <= 64 bytes (DM roomIds with 2 Firebase UIDs are 65 bytes!)
-      function agoraChannelName(roomId) {
-        const clean = String(roomId || 'kord').replace(/[^a-zA-Z0-9_-]/g, '_');
-        if (clean.length <= 60) return clean;
-        let h1 = 0x811c9dc5;
-        let h2 = 0x9e3779b9;
+      function jitsiRoomName(roomId) {
+        const clean = String(roomId || 'genel').replace(/[^a-zA-Z0-9]/g, '');
+        let h = 0x811c9dc5;
         for (let i = 0; i < clean.length; i++) {
-          const c = clean.charCodeAt(i);
-          h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-          h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+          h = Math.imul(h ^ clean.charCodeAt(i), 0x01000193) >>> 0;
         }
-        return 'kord_' + h1.toString(36) + '_' + h2.toString(36);
+        return 'KordLiveRoom_' + clean.slice(0, 14) + '_' + h.toString(36);
       }
 
-      function agoraUidOf(uid, isScreen = false) {
-        const clean = String(uid || 'u').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 50);
-        return isScreen ? clean + '_scr' : clean;
+      function loadJitsiScript(domain) {
+        return new Promise((resolve, reject) => {
+          if (window.JitsiMeetExternalAPI && window.__jitsiLoadedDomain === domain) {
+            resolve();
+            return;
+          }
+          const existing = document.getElementById('jitsi-api-dynamic');
+          if (existing) existing.remove();
+          const s = document.createElement('script');
+          s.id = 'jitsi-api-dynamic';
+          s.src = `https://${domain}/external_api.js`;
+          s.async = true;
+          s.onload = () => {
+            window.__jitsiLoadedDomain = domain;
+            resolve();
+          };
+          s.onerror = () => reject(new Error(domain + ' yüklenemedi'));
+          document.head.appendChild(s);
+        });
       }
 
       async function joinVoiceRoom(kind, roomId, label, serverName = '', withVideo = false) {
@@ -1671,126 +1683,93 @@
         }
         if (rtc.connected) await leaveVoiceRoom(false);
 
-        if (typeof AgoraRTC === 'undefined') {
-          showToast('Agora SDK yüklenemedi, sayfayı yenile', 'error');
-          return;
-        }
-
-        // Disable verbose Agora console spam
-        try { AgoraRTC.setLogLevel(3); } catch (e) {}
-
         rtc.connected = true;
         rtc.kind = kind;
         rtc.roomId = roomId;
         rtc.label = label;
         rtc.serverName = serverName;
         rtc.minimized = false;
+        rtc.cameraOn = withVideo;
+        rtc.screenOn = false;
         rtc.startedAt = Date.now();
-        rtc.peerStates = {};
-        rtc.speakingMap = {};
         playSound('join');
 
         renderVoiceUI();
         refreshIcons();
-        setVoiceDiag('Agora ses odasına bağlanılıyor...');
+        setVoiceDiag(`${jitsiDomain} ses odasına bağlanılıyor...`);
+
+        const container = $('jitsi-container');
+        if (container) container.innerHTML = '';
 
         try {
-          const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
-          rtc.client = client;
-
-          client.on('user-published', async (user, mediaType) => {
-            const rawUid = String(user.uid);
-            // Ignore our own screen-share client loopback
-            if (rawUid === agoraUidOf(me.uid, true)) return;
-            const bUid = baseUidOf(rawUid);
-            const isScreen = rawUid.endsWith('_scr') || rawUid.endsWith('_screen');
-
-            try {
-              await client.subscribe(user, mediaType);
-              rtc.peerStates[bUid] = 'connected';
-
-              if (mediaType === 'audio' && user.audioTrack) {
-                rtc.remoteAudioTracks[bUid] = user.audioTrack;
-                user.audioTrack.setVolume(deafened ? 0 : 100);
-                user.audioTrack.play();
-                setVoiceDiag('Karşı tarafın sesi bağlı ✓');
-              } else if (mediaType === 'video' && user.videoTrack) {
-                if (isScreen) {
-                  rtc.remoteScreenTracks[bUid] = user.videoTrack;
-                  setVoiceDiag('Ekran paylaşımı alındı ✓');
-                } else {
-                  rtc.remoteVideoTracks[bUid] = user.videoTrack;
-                  setVoiceDiag('Kamera görüntüsü alındı ✓');
-                }
-              }
-              renderVoiceParticipants();
-              refreshIcons();
-            } catch (subErr) {
-              setVoiceDiag('Abone olma hatası: ' + (subErr.message || subErr));
-            }
-          });
-
-          client.on('user-unpublished', (user, mediaType) => {
-            const rawUid = String(user.uid);
-            if (rawUid === agoraUidOf(me.uid, true)) return;
-            const bUid = baseUidOf(rawUid);
-            const isScreen = rawUid.endsWith('_scr') || rawUid.endsWith('_screen');
-            if (mediaType === 'audio') {
-              delete rtc.remoteAudioTracks[bUid];
-            } else if (mediaType === 'video') {
-              if (isScreen) delete rtc.remoteScreenTracks[bUid];
-              else delete rtc.remoteVideoTracks[bUid];
-            }
-            renderVoiceParticipants();
-          });
-
-          client.on('user-left', (user) => {
-            const rawUid = String(user.uid);
-            if (rawUid === agoraUidOf(me.uid, true)) return;
-            const bUid = baseUidOf(rawUid);
-            if (rawUid.endsWith('_scr') || rawUid.endsWith('_screen')) {
-              delete rtc.remoteScreenTracks[bUid];
-            } else {
-              delete rtc.remoteAudioTracks[bUid];
-              delete rtc.remoteVideoTracks[bUid];
-              delete rtc.peerStates[bUid];
-              delete rtc.speakingMap[bUid];
-            }
-            renderVoiceParticipants();
-          });
-
-          // Live speaking indicator from Agora
-          client.enableAudioVolumeIndicator();
-          client.on('volume-indicator', (volumes) => {
-            volumes.forEach((v) => {
-              const bUid = baseUidOf(v.uid);
-              const speaking = v.level > 8 && !(bUid === me.uid && muted);
-              if (Boolean(rtc.speakingMap[bUid]) !== speaking) {
-                rtc.speakingMap[bUid] = speaking;
-                if (bUid === me.uid) rtc.localSpeaking = speaking;
-                const tile = document.getElementById('voice-tile-' + bUid);
-                if (tile) tile.classList.toggle('speaking-ring', speaking);
-              }
-            });
-          });
-
-          // Join Agora channel using Firebase roomId and string UID
-          await client.join(AGORA_APP_ID, agoraChannelName(roomId), null, agoraUidOf(me.uid, false));
-
-          // Create & publish microphone track
-          try {
-            const audioTrack = await AgoraRTC.createMicrophoneAudioTrack({
-              AEC: true, ANS: true, AGC: true
-            });
-            rtc.localAudioTrack = audioTrack;
-            await audioTrack.setEnabled(!muted);
-            await client.publish([audioTrack]);
-            setVoiceDiag('Agora bağlandı ✓ — mikrofon açık');
-          } catch (micErr) {
-            setVoiceDiag('Bağlandı (mikrofon izni yok — dinleme modu)');
+          if (!window.JitsiMeetExternalAPI || window.__jitsiLoadedDomain !== jitsiDomain) {
+            await loadJitsiScript(jitsiDomain);
           }
 
-          if (withVideo) await toggleCamera();
+          const roomName = jitsiRoomName(roomId);
+          jitsiApi = new window.JitsiMeetExternalAPI(jitsiDomain, {
+            roomName,
+            parentNode: container,
+            width: '100%',
+            height: '100%',
+            userInfo: {
+              displayName: me ? me.name : 'Kullanıcı'
+            },
+            configOverwrite: {
+              startWithAudioMuted: muted,
+              startWithVideoMuted: !withVideo,
+              prejoinPageEnabled: false,
+              prejoinConfig: { enabled: false },
+              disableDeepLinking: true,
+              enableWelcomePage: false,
+              enableClosePage: false,
+              defaultLanguage: 'tr',
+              toolbarButtons: [
+                'microphone', 'camera', 'desktop', 'tileview', 'fullscreen', 'settings', 'hangup'
+              ]
+            },
+            interfaceConfigOverwrite: {
+              SHOW_JITSI_WATERMARK: false,
+              SHOW_WATERMARK_FOR_GUESTS: false,
+              SHOW_BRAND_WATERMARK: false,
+              SHOW_POWERED_BY: false,
+              MOBILE_APP_PROMO: false
+            }
+          });
+
+          jitsiApi.addListener('videoConferenceJoined', () => {
+            setVoiceDiag(`Bağlandı ✓ (${jitsiDomain}) — ses ve ekran paylaşımı hazır`);
+          });
+
+          jitsiApi.addListener('audioMuteStatusChanged', (e) => {
+            muted = Boolean(e && e.muted);
+            if (rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}/muted`).set(muted);
+            renderUserPanel();
+            renderVoiceUI();
+            refreshIcons();
+          });
+
+          jitsiApi.addListener('videoMuteStatusChanged', (e) => {
+            rtc.cameraOn = !(e && e.muted);
+            if (rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}/cameraOn`).set(rtc.cameraOn);
+            renderVoiceUI();
+            refreshIcons();
+          });
+
+          jitsiApi.addListener('screenSharingStatusChanged', (e) => {
+            rtc.screenOn = Boolean(e && e.on);
+            if (rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(rtc.screenOn);
+            renderVoiceUI();
+            refreshIcons();
+          });
+
+          jitsiApi.addListener('readyToClose', () => {
+            leaveVoiceRoom(true);
+          });
+
+          jitsiApi.addListener('videoConferenceLeft', () => {
+            if (rtc.connected) leaveVoiceRoom(true);
+          });
 
           // Register presence in Firebase voice room
           const myVoiceRef = db.ref(`voice/${roomId}/${me.uid}`);
@@ -1811,98 +1790,27 @@
             $('voice-timer').textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
           }, 1000);
 
-          renderVoiceUI();
           renderSidebar();
           refreshIcons();
-          showToast(`${label} odasına bağlandın (Agora)`, 'success');
+          showToast(`${label} odasına bağlandın`, 'success');
         } catch (err) {
-          const msg = err && err.message ? err.message : String(err);
-          if (msg.includes('token') || msg.includes('CAN_NOT_GET_GATEWAY_SERVER') || msg.includes('invalid token')) {
-            setVoiceDiag('⚠️ Agora projesinde Token zorunlu (Secured Mode) açık! App ID-only/Testing Mode gerekir.');
-            showToast('Agora projen Token istiyor — App ID moduna almalısın', 'error');
-          } else {
-            setVoiceDiag('Agora bağlantı hatası: ' + msg);
-            showToast('Ses odasına bağlanılamadı: ' + msg, 'error');
-          }
-          await leaveVoiceRoom(false);
+          setVoiceDiag('Jitsi sunucusu yüklenemedi — üstten farklı sunucu dene');
+          showToast('Jitsi bağlanamadı, başka sunucu seçebilirsin', 'error');
         }
       }
 
       async function toggleCamera() {
-        if (!rtc.connected || !rtc.client) return;
-        if (rtc.cameraOn) {
-          rtc.cameraOn = false;
-          if (rtc.localVideoTrack) {
-            try { await rtc.client.unpublish([rtc.localVideoTrack]); } catch (e) {}
-            try { rtc.localVideoTrack.stop(); rtc.localVideoTrack.close(); } catch (e) {}
-            rtc.localVideoTrack = null;
-          }
-          if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/cameraOn`).set(false);
-          renderVoiceUI(); refreshIcons();
-          return;
-        }
+        if (!rtc.connected || !jitsiApi) return;
         try {
-          const vt = await AgoraRTC.createCameraVideoTrack({ encoderConfig: '720p_1' });
-          rtc.localVideoTrack = vt;
-          rtc.cameraOn = true;
-          await rtc.client.publish([vt]);
-          if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/cameraOn`).set(true);
-          showToast('Kamera açıldı', 'success');
-        } catch (e) {
-          rtc.cameraOn = false;
-          showToast('Kamera açılamadı veya izin verilmedi', 'error');
-        }
-        renderVoiceUI(); refreshIcons();
+          jitsiApi.executeCommand('toggleVideo');
+        } catch (e) {}
       }
 
       async function toggleScreenShare() {
-        if (!rtc.connected || !rtc.roomId) return;
-        if (rtc.screenOn) {
-          rtc.screenOn = false;
-          if (rtc.localScreenTrack) {
-            try { rtc.localScreenTrack.stop(); rtc.localScreenTrack.close(); } catch (e) {}
-            rtc.localScreenTrack = null;
-          }
-          if (rtc.screenClient) {
-            try { await rtc.screenClient.leave(); } catch (e) {}
-            rtc.screenClient = null;
-          }
-          if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(false);
-          renderVoiceUI(); refreshIcons();
-          return;
-        }
+        if (!rtc.connected || !jitsiApi) return;
         try {
-          const screenClient = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
-          const screenTrack = await AgoraRTC.createScreenVideoTrack(
-            { encoderConfig: '1080p_1', optimizationMode: 'detail' },
-            'disable'
-          );
-          rtc.screenClient = screenClient;
-          rtc.localScreenTrack = screenTrack;
-          rtc.screenOn = true;
-
-          screenTrack.on('track-ended', () => {
-            if (rtc.screenOn) toggleScreenShare();
-          });
-
-          await screenClient.join(AGORA_APP_ID, agoraChannelName(rtc.roomId), null, agoraUidOf(me.uid, true));
-          await screenClient.publish([screenTrack]);
-          db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(true);
-          setVoiceDiag('Ekran paylaşımı yayında ✓');
-          showToast('Ekran paylaşımı başladı', 'success');
-        } catch (e) {
-          rtc.screenOn = false;
-          if (rtc.localScreenTrack) {
-            try { rtc.localScreenTrack.stop(); rtc.localScreenTrack.close(); } catch (x) {}
-            rtc.localScreenTrack = null;
-          }
-          if (rtc.screenClient) {
-            try { await rtc.screenClient.leave(); } catch (x) {}
-            rtc.screenClient = null;
-          }
-          showToast('Ekran paylaşımı iptal edildi');
-        }
-        renderVoiceUI(); refreshIcons();
+          jitsiApi.executeCommand('toggleShareScreen');
+        } catch (e) {}
       }
 
       async function leaveVoiceRoom(announce = true) {
@@ -1910,34 +1818,15 @@
           try { db.ref(`voice/${rtc.roomId}/${me.uid}`).remove(); } catch (e) {}
         }
         if (rtc.timerId) { clearInterval(rtc.timerId); rtc.timerId = null; }
-
-        if (rtc.localAudioTrack) {
-          try { rtc.localAudioTrack.stop(); rtc.localAudioTrack.close(); } catch (e) {}
-          rtc.localAudioTrack = null;
+        if (jitsiApi) {
+          try { jitsiApi.dispose(); } catch (e) {}
+          jitsiApi = null;
         }
-        if (rtc.localVideoTrack) {
-          try { rtc.localVideoTrack.stop(); rtc.localVideoTrack.close(); } catch (e) {}
-          rtc.localVideoTrack = null;
-        }
-        if (rtc.localScreenTrack) {
-          try { rtc.localScreenTrack.stop(); rtc.localScreenTrack.close(); } catch (e) {}
-          rtc.localScreenTrack = null;
-        }
-        if (rtc.screenClient) {
-          try { await rtc.screenClient.leave(); } catch (e) {}
-          rtc.screenClient = null;
-        }
-        if (rtc.client) {
-          try { await rtc.client.leave(); } catch (e) {}
-          rtc.client = null;
-        }
+        const container = $('jitsi-container');
+        if (container) container.innerHTML = '';
 
         rtc.connected = false; rtc.roomId = null; rtc.label = ''; rtc.serverName = '';
-        rtc.cameraOn = false; rtc.screenOn = false; rtc.localSpeaking = false;
-        rtc.remoteAudioTracks = {}; rtc.remoteVideoTracks = {}; rtc.remoteScreenTracks = {};
-        rtc.peerStates = {}; rtc.speakingMap = {};
-        const grid = $('voice-participants');
-        if (grid) grid.innerHTML = '';
+        rtc.cameraOn = false; rtc.screenOn = false;
 
         if (announce) { playSound('leave'); showToast('Sesli odadan ayrıldın'); }
         renderVoiceUI(); renderSidebar(); refreshIcons();
@@ -1956,7 +1845,6 @@
         else {
           stage.classList.remove('hidden');
           $('voice-stage-title').textContent = rtc.label;
-          renderVoiceParticipants();
         }
 
         const setBtn = (id, active, onIcon, offIcon, danger = false) => {
@@ -1980,79 +1868,7 @@
       }
 
       function renderVoiceParticipants() {
-        const grid = $('voice-participants');
-        if (!grid || !rtc.roomId) return;
-
-        const roomPeers = voicePresence[rtc.roomId] || {};
-        const uids = Array.from(new Set([me.uid, ...Object.keys(roomPeers)]));
-
-        Array.from(grid.children).forEach((child) => {
-          const cid = child.dataset.uid;
-          if (cid && !uids.includes(cid)) child.remove();
-        });
-
-        uids.forEach((uid) => {
-          const isMe = uid === me.uid;
-          const p = isMe ? me : (roomPeers[uid] || getUser(uid));
-          const speaking = Boolean(rtc.speakingMap[uid]);
-
-          const screenTrack = isMe ? rtc.localScreenTrack : rtc.remoteScreenTracks[uid];
-          const camTrack = isMe ? rtc.localVideoTrack : rtc.remoteVideoTracks[uid];
-          const activeTrack = screenTrack || camTrack || null;
-          const isScreenMode = Boolean(screenTrack);
-          const trackKey = activeTrack ? (activeTrack.getTrackId ? activeTrack.getTrackId() : 'track_' + (isScreenMode ? 's' : 'c')) : 'none';
-
-          let tile = document.getElementById('voice-tile-' + uid);
-          if (!tile) {
-            tile = document.createElement('div');
-            tile.id = 'voice-tile-' + uid;
-            tile.dataset.uid = uid;
-            grid.appendChild(tile);
-          }
-
-          tile.className = `relative ${isScreenMode ? 'w-72 sm:w-96 h-44 sm:h-56' : 'w-40 sm:w-52 h-28 sm:h-36'} rounded-xl bg-[#2b2d31] flex items-center justify-center overflow-hidden border border-[#3f4147]/50 transition-all ${speaking ? 'speaking-ring' : ''}`;
-
-          let playerBox = tile.querySelector('.agora-player');
-          let avatarEl = tile.querySelector('.tile-avatar');
-
-          if (activeTrack) {
-            if (avatarEl) avatarEl.remove();
-            if (!playerBox) {
-              playerBox = document.createElement('div');
-              playerBox.className = 'agora-player w-full h-full bg-black';
-              tile.insertBefore(playerBox, tile.firstChild);
-            }
-            if (playerBox.dataset.trackKey !== trackKey) {
-              playerBox.innerHTML = '';
-              playerBox.dataset.trackKey = trackKey;
-              try {
-                activeTrack.play(playerBox, { fit: isScreenMode ? 'contain' : 'cover', mirror: isMe && !isScreenMode });
-              } catch (e) {}
-            }
-          } else {
-            if (playerBox) playerBox.remove();
-            if (!avatarEl) {
-              avatarEl = document.createElement('div');
-              avatarEl.className = 'tile-avatar w-14 h-14 rounded-full flex items-center justify-center text-white text-lg font-bold';
-              tile.insertBefore(avatarEl, tile.firstChild);
-            }
-            avatarEl.style.backgroundColor = p.color || '#5865f2';
-            avatarEl.textContent = initials(p.name);
-          }
-
-          let lbl = tile.querySelector('.tile-label');
-          if (!lbl) {
-            lbl = document.createElement('div');
-            lbl.className = 'tile-label absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium flex items-center gap-1 z-10';
-            tile.appendChild(lbl);
-          }
-          const connDot = !isMe
-            ? (rtc.peerStates[uid] === 'connected'
-              ? '<span class="w-2 h-2 rounded-full bg-[#23a559]" title="Agora Bağlı"></span>'
-              : '<span class="w-2 h-2 rounded-full bg-[#f0b232] animate-pulse" title="Bekleniyor..."></span>')
-            : '';
-          lbl.innerHTML = `${connDot}<span>${escapeHtml(p.name)}${isScreenMode ? ' • Ekran' : ''}</span>${(isMe ? muted : p.muted) ? `<i data-lucide="mic-off" class="w-3 h-3 text-[#f23f43]"></i>` : ''}`;
-        });
+        // Jitsi iframe renders participants directly
       }
 
       // Incoming DM Call Invites
@@ -2339,6 +2155,17 @@
             await joinVoiceRoom(kind, roomId, label, serverName, cameraOn);
           });
         }
+        const domSel = $('jitsi-domain-select');
+        if (domSel) {
+          domSel.addEventListener('change', async () => {
+            jitsiDomain = domSel.value;
+            if (rtc.connected && rtc.roomId) {
+              const { kind, roomId, label, serverName, cameraOn } = rtc;
+              await leaveVoiceRoom(false);
+              await joinVoiceRoom(kind, roomId, label, serverName, cameraOn);
+            }
+          });
+        }
 
         $('btn-dm-voice-call').addEventListener('click', () => inviteDmCall(false));
         $('btn-dm-video-call').addEventListener('click', () => inviteDmCall(true));
@@ -2459,25 +2286,20 @@
       }
 
       function toggleMute() {
-        muted = !muted;
-        if (rtc.localAudioTrack) {
-          try { rtc.localAudioTrack.setEnabled(!muted); } catch (e) {}
+        if (rtc.connected && jitsiApi) {
+          try { jitsiApi.executeCommand('toggleAudio'); } catch (e) {}
+          return;
         }
-        if (rtc.connected && rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}/muted`).set(muted);
+        muted = !muted;
         playSound(muted ? 'mute' : 'unmute');
         renderUserPanel(); renderVoiceUI(); refreshIcons();
       }
 
       function toggleDeafen() {
         deafened = !deafened;
-        if (deafened && !muted) muted = true;
-        if (rtc.localAudioTrack) {
-          try { rtc.localAudioTrack.setEnabled(!muted); } catch (e) {}
+        if (deafened && !muted && rtc.connected && jitsiApi) {
+          try { jitsiApi.executeCommand('toggleAudio'); } catch (e) {}
         }
-        Object.values(rtc.remoteAudioTracks).forEach((t) => {
-          try { t.setVolume(deafened ? 0 : 100); } catch (e) {}
-        });
-        if (rtc.connected && rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}`).update({ muted, deafened });
         playSound(deafened ? 'mute' : 'unmute');
         renderUserPanel(); renderVoiceUI(); refreshIcons();
       }
