@@ -3,13 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kord — Canlı Discord Klonu (Firebase + WebRTC)</title>
+  <title>Kord — Canlı Discord Klonu (Firebase + Agora)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <!-- Firebase Compat SDK v10 -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <!-- Agora RTC Web SDK v4 -->
+  <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.22.0.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
@@ -130,7 +132,7 @@
           <i data-lucide="message-square-text" class="w-7 h-7"></i>
         </div>
         <h1 class="text-2xl font-bold text-[#f2f3f5]">Kord'a Hoş Geldin</h1>
-        <p class="text-[13px] text-[#b5bac1] mt-1">Firebase + WebRTC canlı sohbet ve sesli arama</p>
+        <p class="text-[13px] text-[#b5bac1] mt-1">Firebase + Agora HD sesli arama ve ekran paylaşımı</p>
       </div>
 
       <!-- Auth Tabs -->
@@ -345,7 +347,7 @@
           <div class="flex items-center gap-2 min-w-0">
             <span class="w-2.5 h-2.5 rounded-full bg-[#23a559] animate-pulse shrink-0"></span>
             <h2 id="voice-stage-title" class="text-sm font-semibold text-white truncate">Sesli Oda</h2>
-            <span class="text-[11px] px-2 py-0.5 rounded bg-[#23a559]/20 text-[#23a559] font-medium shrink-0">WebRTC</span>
+            <span class="text-[11px] px-2 py-0.5 rounded bg-[#23a559]/20 text-[#23a559] font-medium shrink-0">Agora HD</span>
           </div>
           <div class="flex items-center gap-1.5">
             <button id="btn-voice-reconnect" title="WebRTC bağlantısını yenile" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Yeniden Bağlan</button>
@@ -473,29 +475,8 @@
         measurementId: "G-X2T5N5HQQ2"
       };
 
-      const ICE_SERVERS = {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:stun.cloudflare.com:3478' },
-          {
-            urls: 'turn:global.relay.metered.ca:80',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-          },
-          {
-            urls: 'turn:global.relay.metered.ca:443',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-          },
-          {
-            urls: 'turn:global.relay.metered.ca:443?transport=tcp',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-          }
-        ],
-        iceCandidatePoolSize: 2
-      };
+      // Kullanıcının sağladığı canlı Agora App ID
+      const AGORA_APP_ID = "ddc030754a2b4b28b1b000f0aa60ef9d";
 
       const AVATAR_COLORS = ['#5865f2', '#23a559', '#eb459e', '#f0b232', '#00a8fc', '#9b59b6', '#e67e22'];
       const QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '🎉', '😮', '😢', '👀', '🚀', '✨', '💯', '🎮', '💻', '☕', '🤝', '🙌', '😎', '🤔', '👏', '💀', '🥹', '✅', '⚡', '🎶'];
@@ -620,7 +601,7 @@
       let currentTypingRef = null;
       let typingTimeout = null;
 
-      // WebRTC State
+      // Agora RTC State (Firebase sadece oda listesini ve davetleri tutar)
       const rtc = {
         connected: false,
         roomId: null,
@@ -632,21 +613,17 @@
         screenOn: false,
         startedAt: null,
         timerId: null,
-        localStream: null,
-        videoStream: null,
-        screenStream: null,
-        analyser: null,
-        micRafId: null,
         localSpeaking: false,
-        peers: {}, // { remoteUid: RTCPeerConnection }
-        iceQueues: {}, // { remoteUid: RTCIceCandidateInit[] }
-        peerStates: {}, // { remoteUid: string }
-        peerMeta: {}, // { remoteUid: { makingOffer, ignoreOffer } }
-        signalChains: {}, // { remoteUid: Promise }
-        remoteAudioStreams: {}, // { remoteUid: MediaStream }
-        remoteVideoStreams: {}, // { remoteUid: MediaStream }
-        remoteStreams: {}, // kept for compat
-        signalRef: null
+        client: null,
+        screenClient: null,
+        localAudioTrack: null,
+        localVideoTrack: null,
+        localScreenTrack: null,
+        remoteAudioTracks: {}, // { baseUid: IRemoteAudioTrack }
+        remoteVideoTracks: {}, // { baseUid: IRemoteVideoTrack }
+        remoteScreenTracks: {}, // { baseUid: IRemoteVideoTrack }
+        peerStates: {}, // { baseUid: 'connected' }
+        speakingMap: {} // { baseUid: boolean }
       };
 
       let pendingInvite = null; // { inviteId, fromUid, fromName, fromColor, roomId, withVideo }
@@ -1654,8 +1631,18 @@
       }
 
       // ============================================================
-      // 8) REAL WEBRTC MESH (Firebase Signaling)
+      // 8) AGORA RTC ENGINE (Ses + Kamera + Ekran Paylaşımı)
       // ============================================================
+      function setVoiceDiag(msg) {
+        const el = $('mic-hint');
+        if (el) el.textContent = msg;
+      }
+
+      function baseUidOf(agoraUid) {
+        const s = String(agoraUid || '');
+        return s.endsWith('_screen') ? s.slice(0, -7) : s;
+      }
+
       async function joinVoiceRoom(kind, roomId, label, serverName = '', withVideo = false) {
         if (rtc.connected && rtc.roomId === roomId) {
           rtc.minimized = false;
@@ -1663,7 +1650,15 @@
           refreshIcons();
           return;
         }
-        if (rtc.connected) leaveVoiceRoom(false);
+        if (rtc.connected) await leaveVoiceRoom(false);
+
+        if (typeof AgoraRTC === 'undefined') {
+          showToast('Agora SDK yüklenemedi, sayfayı yenile', 'error');
+          return;
+        }
+
+        // Disable verbose Agora console spam
+        try { AgoraRTC.setLogLevel(3); } catch (e) {}
 
         rtc.connected = true;
         rtc.kind = kind;
@@ -1672,479 +1667,256 @@
         rtc.serverName = serverName;
         rtc.minimized = false;
         rtc.startedAt = Date.now();
+        rtc.peerStates = {};
+        rtc.speakingMap = {};
         playSound('join');
 
-        // Get microphone stream with echo cancellation & noise suppression
-        try {
-          if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            const stream = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true
-              }
-            });
-            rtc.localStream = stream;
-            stream.getAudioTracks().forEach((t) => (t.enabled = !muted));
-            const ctx = getAudioCtx();
-            if (ctx) {
-              const src = ctx.createMediaStreamSource(stream);
-              const analyser = ctx.createAnalyser();
-              analyser.fftSize = 256;
-              src.connect(analyser);
-              rtc.analyser = analyser;
-              monitorMic();
-            }
-            $('mic-hint').textContent = 'Canlı mikrofon bağlı (WebRTC + TURN)';
-          }
-        } catch (e) {
-          $('mic-hint').textContent = 'Mikrofon izni verilmedi — sadece dinleme modu';
-        }
-
-        // Ensure Web Audio context unlocked for remote playback
-        getAudioCtx();
-
-        if (withVideo) await toggleCamera();
-
-        // Register presence in Firebase voice room
-        const myVoiceRef = db.ref(`voice/${roomId}/${me.uid}`);
-        await myVoiceRef.set({
-          name: me.name,
-          color: me.color || '#5865f2',
-          muted, deafened,
-          cameraOn: rtc.cameraOn,
-          screenOn: rtc.screenOn,
-          joinedAt: firebase.database.ServerValue.TIMESTAMP
-        });
-        myVoiceRef.onDisconnect().remove();
-
-        // Listen for incoming WebRTC signals addressed to me (serialized per peer)
-        rtc.signalRef = db.ref(`rtc_signals/${roomId}/${me.uid}`);
-        rtc.signalRef.on('child_added', (snap) => {
-          const sig = snap.val();
-          snap.ref.remove();
-          if (!sig || !sig.from || sig.from === me.uid) return;
-          const fromUid = sig.from;
-          const prev = rtc.signalChains[fromUid] || Promise.resolve();
-          rtc.signalChains[fromUid] = prev
-            .then(() => handleRtcSignal(fromUid, sig.type, sig.payload))
-            .catch((err) => {
-              setVoiceDiag('Sinyal hatası: ' + (err && err.message ? err.message : String(err)));
-            });
-        });
-
-        // Create offers to everyone already inside the room
-        const existingSnap = await db.ref(`voice/${roomId}`).once('value');
-        const existingPeers = Object.keys(existingSnap.val() || {}).filter((uid) => uid !== me.uid);
-        if (existingPeers.length === 0) {
-          setVoiceDiag('Odadasın — karşı tarafın katılması bekleniyor...');
-        } else {
-          setVoiceDiag(`${existingPeers.length} kişiyle WebRTC el sıkışması başlatılıyor...`);
-          for (const remoteUid of existingPeers) {
-            await createOfferTo(remoteUid);
-          }
-        }
-
-        if (rtc.timerId) clearInterval(rtc.timerId);
-        rtc.timerId = setInterval(() => {
-          if (!rtc.connected) return;
-          const sec = Math.floor((Date.now() - rtc.startedAt) / 1000);
-          $('voice-timer').textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
-        }, 1000);
-
         renderVoiceUI();
-        renderSidebar();
         refreshIcons();
-        showToast(`${label} odasına bağlandın`, 'success');
-      }
-
-      function setVoiceDiag(msg) {
-        const el = $('mic-hint');
-        if (el) el.textContent = msg;
-      }
-
-      function serializeSdp(desc) {
-        return { type: desc.type, sdp: desc.sdp };
-      }
-
-      function attachRemoteAudio(remoteUid, track) {
-        let stream = rtc.remoteAudioStreams[remoteUid];
-        if (!stream) {
-          stream = new MediaStream();
-          rtc.remoteAudioStreams[remoteUid] = stream;
-        }
-        stream.getAudioTracks().forEach((oldT) => {
-          if (oldT.id !== track.id) stream.removeTrack(oldT);
-        });
-        if (!stream.getAudioTracks().some((t) => t.id === track.id)) {
-          stream.addTrack(track);
-        }
-
-        let audioEl = document.getElementById('remote-audio-' + remoteUid);
-        if (!audioEl) {
-          audioEl = document.createElement('audio');
-          audioEl.id = 'remote-audio-' + remoteUid;
-          audioEl.autoplay = true;
-          audioEl.playsInline = true;
-          audioEl.controls = false;
-          $('remote-audio-container').appendChild(audioEl);
-        }
-        if (audioEl.srcObject !== stream) audioEl.srcObject = stream;
-        audioEl.muted = deafened;
-        audioEl.volume = 1.0;
-        const p = audioEl.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => {
-            setVoiceDiag('Tarayıcı sesi engelledi — ekrana bir kez tıkla');
-            const unlock = () => {
-              audioEl.play().catch(() => {});
-              document.removeEventListener('click', unlock);
-            };
-            document.addEventListener('click', unlock, { once: true });
-          });
-        }
-        setVoiceDiag('Karşı tarafın sesi alındı ✓');
-      }
-
-      function attachRemoteVideo(remoteUid, track) {
-        let stream = rtc.remoteVideoStreams[remoteUid];
-        if (!stream) {
-          stream = new MediaStream();
-          rtc.remoteVideoStreams[remoteUid] = stream;
-        }
-        stream.getVideoTracks().forEach((oldT) => {
-          if (oldT.id !== track.id) stream.removeTrack(oldT);
-        });
-        if (!stream.getVideoTracks().some((t) => t.id === track.id)) {
-          stream.addTrack(track);
-        }
-        track.onended = () => {
-          if (rtc.remoteVideoStreams[remoteUid]) rtc.remoteVideoStreams[remoteUid].removeTrack(track);
-          renderVoiceParticipants();
-        };
-        track.onmute = () => renderVoiceParticipants();
-        track.onunmute = () => renderVoiceParticipants();
-        setVoiceDiag('Karşı tarafın görüntüsü/ekranı alındı ✓');
-        renderVoiceParticipants();
-      }
-
-      function getOrCreatePeer(remoteUid) {
-        if (rtc.peers[remoteUid]) return rtc.peers[remoteUid];
-        const pc = new RTCPeerConnection(ICE_SERVERS);
-        rtc.iceQueues[remoteUid] = [];
-        rtc.peerStates[remoteUid] = 'connecting';
-        rtc.peerMeta[remoteUid] = { makingOffer: false, ignoreOffer: false };
-
-        if (rtc.localStream) {
-          rtc.localStream.getAudioTracks().forEach((t) => pc.addTrack(t, rtc.localStream));
-        }
-        if (rtc.videoStream) {
-          rtc.videoStream.getVideoTracks().forEach((t) => pc.addTrack(t, rtc.videoStream));
-        }
-        if (rtc.screenStream) {
-          rtc.screenStream.getVideoTracks().forEach((t) => pc.addTrack(t, rtc.screenStream));
-        }
-
-        pc.onicecandidate = (e) => {
-          if (e.candidate && rtc.roomId) {
-            db.ref(`rtc_signals/${rtc.roomId}/${remoteUid}`).push({
-              from: me.uid,
-              type: 'ice',
-              payload: e.candidate.toJSON(),
-              ts: Date.now()
-            });
-          }
-        };
-
-        pc.ontrack = (e) => {
-          const track = e.track;
-          if (!track) return;
-          if (track.kind === 'audio') attachRemoteAudio(remoteUid, track);
-          else if (track.kind === 'video') attachRemoteVideo(remoteUid, track);
-        };
-
-        pc.oniceconnectionstatechange = () => {
-          const s = pc.iceConnectionState;
-          rtc.peerStates[remoteUid] = s;
-          if (s === 'connected' || s === 'completed') {
-            setVoiceDiag('WebRTC bağlandı ✓ (ses ve ekran aktif)');
-          } else if (s === 'checking') {
-            setVoiceDiag('ICE kontrol ediliyor... (bağlanıyor)');
-          } else if (s === 'failed') {
-            setVoiceDiag('ICE BAŞARISIZ — farklı ağ/NAT engeli olabilir. Yeniden Bağlan dene.');
-            try { if (pc.restartIce) pc.restartIce(); } catch (err) {}
-          } else if (s === 'disconnected') {
-            setVoiceDiag('Bağlantı zayıfladı, tekrar kuruluyor...');
-          }
-          renderVoiceParticipants();
-        };
-
-        pc.onconnectionstatechange = () => {
-          const s = pc.connectionState;
-          if (s === 'closed') {
-            cleanupPeer(remoteUid);
-          } else if (s === 'connected') {
-            rtc.peerStates[remoteUid] = 'connected';
-            setVoiceDiag('WebRTC bağlandı ✓');
-            renderVoiceParticipants();
-          } else if (s === 'failed') {
-            rtc.peerStates[remoteUid] = 'failed';
-            setVoiceDiag('Bağlantı kurulamadı (TURN/güvenlik duvarı engeli).');
-            renderVoiceParticipants();
-          }
-        };
-
-        rtc.peers[remoteUid] = pc;
-        return pc;
-      }
-
-      async function flushIceQueue(remoteUid, pc) {
-        const q = rtc.iceQueues[remoteUid];
-        if (!q || q.length === 0) return;
-        while (q.length > 0) {
-          const cand = q.shift();
-          try {
-            await pc.addIceCandidate(new RTCIceCandidate(cand));
-          } catch (err) {}
-        }
-      }
-
-      async function createOfferTo(remoteUid) {
-        const pc = getOrCreatePeer(remoteUid);
-        const meta = rtc.peerMeta[remoteUid] || (rtc.peerMeta[remoteUid] = { makingOffer: false, ignoreOffer: false });
-        try {
-          meta.makingOffer = true;
-          const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
-          if (pc.signalingState !== 'stable') return;
-          await pc.setLocalDescription(offer);
-          await db.ref(`rtc_signals/${rtc.roomId}/${remoteUid}`).push({
-            from: me.uid,
-            type: 'offer',
-            payload: serializeSdp(pc.localDescription),
-            ts: Date.now()
-          });
-        } catch (err) {
-          setVoiceDiag('Offer hatası: ' + (err && err.message ? err.message : String(err)));
-        } finally {
-          meta.makingOffer = false;
-        }
-      }
-
-      async function handleRtcSignal(remoteUid, type, payload) {
-        const pc = getOrCreatePeer(remoteUid);
-        const meta = rtc.peerMeta[remoteUid] || (rtc.peerMeta[remoteUid] = { makingOffer: false, ignoreOffer: false });
-        const polite = me.uid < remoteUid;
+        setVoiceDiag('Agora ses odasına bağlanılıyor...');
 
         try {
-          if (type === 'offer') {
-            const offerCollision = meta.makingOffer || pc.signalingState !== 'stable';
-            meta.ignoreOffer = !polite && offerCollision;
-            if (meta.ignoreOffer) return;
+          const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
+          rtc.client = client;
 
-            if (offerCollision && polite) {
-              await Promise.all([
-                pc.setLocalDescription({ type: 'rollback' }),
-                pc.setRemoteDescription(new RTCSessionDescription(payload))
-              ]);
-            } else {
-              await pc.setRemoteDescription(new RTCSessionDescription(payload));
-            }
-            await flushIceQueue(remoteUid, pc);
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            await db.ref(`rtc_signals/${rtc.roomId}/${remoteUid}`).push({
-              from: me.uid,
-              type: 'answer',
-              payload: serializeSdp(pc.localDescription),
-              ts: Date.now()
-            });
-          } else if (type === 'answer') {
-            if (pc.signalingState === 'have-local-offer') {
-              await pc.setRemoteDescription(new RTCSessionDescription(payload));
-              await flushIceQueue(remoteUid, pc);
-            }
-          } else if (type === 'ice' && payload) {
-            if (pc.remoteDescription && pc.remoteDescription.type) {
-              try {
-                await pc.addIceCandidate(new RTCIceCandidate(payload));
-              } catch (err) {
-                if (!meta.ignoreOffer) setVoiceDiag('ICE eklenemedi');
+          client.on('user-published', async (user, mediaType) => {
+            const rawUid = String(user.uid);
+            // Ignore our own screen-share client loopback
+            if (rawUid === me.uid + '_screen') return;
+            const bUid = baseUidOf(rawUid);
+            const isScreen = rawUid.endsWith('_screen');
+
+            try {
+              await client.subscribe(user, mediaType);
+              rtc.peerStates[bUid] = 'connected';
+
+              if (mediaType === 'audio' && user.audioTrack) {
+                rtc.remoteAudioTracks[bUid] = user.audioTrack;
+                user.audioTrack.setVolume(deafened ? 0 : 100);
+                user.audioTrack.play();
+                setVoiceDiag('Karşı tarafın sesi bağlı ✓');
+              } else if (mediaType === 'video' && user.videoTrack) {
+                if (isScreen) {
+                  rtc.remoteScreenTracks[bUid] = user.videoTrack;
+                  setVoiceDiag('Ekran paylaşımı alındı ✓');
+                } else {
+                  rtc.remoteVideoTracks[bUid] = user.videoTrack;
+                  setVoiceDiag('Kamera görüntüsü alındı ✓');
+                }
               }
-            } else {
-              if (!rtc.iceQueues[remoteUid]) rtc.iceQueues[remoteUid] = [];
-              rtc.iceQueues[remoteUid].push(payload);
+              renderVoiceParticipants();
+              refreshIcons();
+            } catch (subErr) {
+              setVoiceDiag('Abone olma hatası: ' + (subErr.message || subErr));
             }
+          });
+
+          client.on('user-unpublished', (user, mediaType) => {
+            const rawUid = String(user.uid);
+            if (rawUid === me.uid + '_screen') return;
+            const bUid = baseUidOf(rawUid);
+            const isScreen = rawUid.endsWith('_screen');
+            if (mediaType === 'audio') {
+              delete rtc.remoteAudioTracks[bUid];
+            } else if (mediaType === 'video') {
+              if (isScreen) delete rtc.remoteScreenTracks[bUid];
+              else delete rtc.remoteVideoTracks[bUid];
+            }
+            renderVoiceParticipants();
+          });
+
+          client.on('user-left', (user) => {
+            const rawUid = String(user.uid);
+            if (rawUid === me.uid + '_screen') return;
+            const bUid = baseUidOf(rawUid);
+            if (rawUid.endsWith('_screen')) {
+              delete rtc.remoteScreenTracks[bUid];
+            } else {
+              delete rtc.remoteAudioTracks[bUid];
+              delete rtc.remoteVideoTracks[bUid];
+              delete rtc.peerStates[bUid];
+              delete rtc.speakingMap[bUid];
+            }
+            renderVoiceParticipants();
+          });
+
+          // Live speaking indicator from Agora
+          client.enableAudioVolumeIndicator();
+          client.on('volume-indicator', (volumes) => {
+            volumes.forEach((v) => {
+              const bUid = baseUidOf(v.uid);
+              const speaking = v.level > 8 && !(bUid === me.uid && muted);
+              if (Boolean(rtc.speakingMap[bUid]) !== speaking) {
+                rtc.speakingMap[bUid] = speaking;
+                if (bUid === me.uid) rtc.localSpeaking = speaking;
+                const tile = document.getElementById('voice-tile-' + bUid);
+                if (tile) tile.classList.toggle('speaking-ring', speaking);
+              }
+            });
+          });
+
+          // Join Agora channel using Firebase roomId and string UID
+          await client.join(AGORA_APP_ID, roomId, null, me.uid);
+
+          // Create & publish microphone track
+          try {
+            const audioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+              AEC: true, ANS: true, AGC: true
+            });
+            rtc.localAudioTrack = audioTrack;
+            await audioTrack.setEnabled(!muted);
+            await client.publish([audioTrack]);
+            setVoiceDiag('Agora bağlandı ✓ — mikrofon açık');
+          } catch (micErr) {
+            setVoiceDiag('Bağlandı (mikrofon izni yok — dinleme modu)');
           }
+
+          if (withVideo) await toggleCamera();
+
+          // Register presence in Firebase voice room
+          const myVoiceRef = db.ref(`voice/${roomId}/${me.uid}`);
+          await myVoiceRef.set({
+            name: me.name,
+            color: me.color || '#5865f2',
+            muted, deafened,
+            cameraOn: rtc.cameraOn,
+            screenOn: rtc.screenOn,
+            joinedAt: firebase.database.ServerValue.TIMESTAMP
+          });
+          myVoiceRef.onDisconnect().remove();
+
+          if (rtc.timerId) clearInterval(rtc.timerId);
+          rtc.timerId = setInterval(() => {
+            if (!rtc.connected) return;
+            const sec = Math.floor((Date.now() - rtc.startedAt) / 1000);
+            $('voice-timer').textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+          }, 1000);
+
+          renderVoiceUI();
+          renderSidebar();
+          refreshIcons();
+          showToast(`${label} odasına bağlandın (Agora)`, 'success');
         } catch (err) {
-          setVoiceDiag('Bağlantı sinyali hatası: ' + (err && err.message ? err.message : String(err)));
-        }
-      }
-
-      function cleanupPeer(remoteUid) {
-        if (rtc.peers[remoteUid]) {
-          try { rtc.peers[remoteUid].close(); } catch (e) {}
-          delete rtc.peers[remoteUid];
-        }
-        delete rtc.iceQueues[remoteUid];
-        delete rtc.peerStates[remoteUid];
-        delete rtc.remoteAudioStreams[remoteUid];
-        delete rtc.remoteVideoStreams[remoteUid];
-        delete rtc.remoteStreams[remoteUid];
-        const a = document.getElementById('remote-audio-' + remoteUid);
-        if (a) a.remove();
-        renderVoiceParticipants();
-      }
-
-      async function renegotiateAll() {
-        for (const remoteUid of Object.keys(rtc.peers)) {
-          await createOfferTo(remoteUid);
-        }
-      }
-
-      function setLocalVideoTrack(newTrack, stream) {
-        // Use replaceTrack when a video sender exists to avoid black-screen glitches during renegotiation
-        Object.values(rtc.peers).forEach((pc) => {
-          const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
-          if (videoSender) {
-            videoSender.replaceTrack(newTrack).catch(() => {});
-          } else if (newTrack && stream) {
-            pc.addTrack(newTrack, stream);
+          const msg = err && err.message ? err.message : String(err);
+          if (msg.includes('token') || msg.includes('CAN_NOT_GET_GATEWAY_SERVER') || msg.includes('invalid token')) {
+            setVoiceDiag('⚠️ Agora projesinde Token zorunlu (Secured Mode) açık! App ID-only/Testing Mode gerekir.');
+            showToast('Agora projen Token istiyor — App ID moduna almalısın', 'error');
+          } else {
+            setVoiceDiag('Agora bağlantı hatası: ' + msg);
+            showToast('Ses odasına bağlanılamadı: ' + msg, 'error');
           }
-        });
+          await leaveVoiceRoom(false);
+        }
       }
 
       async function toggleCamera() {
-        if (!rtc.connected) return;
+        if (!rtc.connected || !rtc.client) return;
         if (rtc.cameraOn) {
           rtc.cameraOn = false;
-          if (rtc.videoStream) {
-            rtc.videoStream.getTracks().forEach((t) => {
-              Object.values(rtc.peers).forEach((pc) => {
-                const sender = pc.getSenders().find((s) => s.track === t);
-                if (sender) {
-                  if (rtc.screenOn && rtc.screenStream) {
-                    const st = rtc.screenStream.getVideoTracks()[0];
-                    if (st) sender.replaceTrack(st).catch(() => {});
-                  } else {
-                    pc.removeTrack(sender);
-                  }
-                }
-              });
-              t.stop();
-            });
-            rtc.videoStream = null;
+          if (rtc.localVideoTrack) {
+            try { await rtc.client.unpublish([rtc.localVideoTrack]); } catch (e) {}
+            try { rtc.localVideoTrack.stop(); rtc.localVideoTrack.close(); } catch (e) {}
+            rtc.localVideoTrack = null;
           }
           if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/cameraOn`).set(false);
-          await renegotiateAll();
           renderVoiceUI(); refreshIcons();
           return;
         }
         try {
-          const vs = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
-          rtc.videoStream = vs;
+          const vt = await AgoraRTC.createCameraVideoTrack({ encoderConfig: '720p_1' });
+          rtc.localVideoTrack = vt;
           rtc.cameraOn = true;
-          const vt = vs.getVideoTracks()[0];
-          if (vt && !rtc.screenOn) {
-            setLocalVideoTrack(vt, vs);
-            await renegotiateAll();
-          }
+          await rtc.client.publish([vt]);
           if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/cameraOn`).set(true);
           showToast('Kamera açıldı', 'success');
         } catch (e) {
-          showToast('Kamera açılamadı', 'error');
+          rtc.cameraOn = false;
+          showToast('Kamera açılamadı veya izin verilmedi', 'error');
         }
         renderVoiceUI(); refreshIcons();
       }
 
       async function toggleScreenShare() {
-        if (!rtc.connected) return;
+        if (!rtc.connected || !rtc.roomId) return;
         if (rtc.screenOn) {
           rtc.screenOn = false;
-          if (rtc.screenStream) {
-            rtc.screenStream.getTracks().forEach((t) => {
-              Object.values(rtc.peers).forEach((pc) => {
-                const sender = pc.getSenders().find((s) => s.track === t);
-                if (sender) {
-                  if (rtc.cameraOn && rtc.videoStream) {
-                    const vt = rtc.videoStream.getVideoTracks()[0];
-                    if (vt) sender.replaceTrack(vt).catch(() => {});
-                  } else {
-                    pc.removeTrack(sender);
-                  }
-                }
-              });
-              t.stop();
-            });
-            rtc.screenStream = null;
+          if (rtc.localScreenTrack) {
+            try { rtc.localScreenTrack.stop(); rtc.localScreenTrack.close(); } catch (e) {}
+            rtc.localScreenTrack = null;
+          }
+          if (rtc.screenClient) {
+            try { await rtc.screenClient.leave(); } catch (e) {}
+            rtc.screenClient = null;
           }
           if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(false);
-          await renegotiateAll();
           renderVoiceUI(); refreshIcons();
           return;
         }
         try {
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-            showToast('Bu cihaz ekran paylaşımını desteklemiyor', 'error');
-            return;
-          }
-          const ss = await navigator.mediaDevices.getDisplayMedia({
-            video: { cursor: 'always' },
-            audio: false
-          });
-          rtc.screenStream = ss;
+          const screenClient = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
+          const screenTrack = await AgoraRTC.createScreenVideoTrack(
+            { encoderConfig: '1080p_1', optimizationMode: 'detail' },
+            'disable'
+          );
+          rtc.screenClient = screenClient;
+          rtc.localScreenTrack = screenTrack;
           rtc.screenOn = true;
-          const st = ss.getVideoTracks()[0];
-          if (st) {
-            st.contentHint = 'detail';
-            st.addEventListener('ended', () => { if (rtc.screenOn) toggleScreenShare(); });
-            setLocalVideoTrack(st, ss);
-          }
-          if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(true);
-          await renegotiateAll();
+
+          screenTrack.on('track-ended', () => {
+            if (rtc.screenOn) toggleScreenShare();
+          });
+
+          await screenClient.join(AGORA_APP_ID, rtc.roomId, null, me.uid + '_screen');
+          await screenClient.publish([screenTrack]);
+          db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(true);
+          setVoiceDiag('Ekran paylaşımı yayında ✓');
           showToast('Ekran paylaşımı başladı', 'success');
         } catch (e) {
+          rtc.screenOn = false;
+          if (rtc.localScreenTrack) {
+            try { rtc.localScreenTrack.stop(); rtc.localScreenTrack.close(); } catch (x) {}
+            rtc.localScreenTrack = null;
+          }
+          if (rtc.screenClient) {
+            try { await rtc.screenClient.leave(); } catch (x) {}
+            rtc.screenClient = null;
+          }
           showToast('Ekran paylaşımı iptal edildi');
         }
         renderVoiceUI(); refreshIcons();
       }
 
-      function monitorMic() {
-        if (!rtc.analyser || !rtc.connected) return;
-        const data = new Uint8Array(rtc.analyser.frequencyBinCount);
-        const loop = () => {
-          if (!rtc.connected || !rtc.analyser) return;
-          rtc.analyser.getByteFrequencyData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i++) sum += data[i];
-          const speaking = !muted && (sum / data.length) > 14;
-          if (speaking !== rtc.localSpeaking) {
-            rtc.localSpeaking = speaking;
-            // Only toggle ring class on my tile instead of destroying <video> elements!
-            const myTile = document.getElementById('voice-tile-' + (me ? me.uid : ''));
-            if (myTile) myTile.classList.toggle('speaking-ring', speaking);
-            renderSidebar();
-          }
-          rtc.micRafId = requestAnimationFrame(loop);
-        };
-        rtc.micRafId = requestAnimationFrame(loop);
-      }
-
-      function leaveVoiceRoom(announce = true) {
+      async function leaveVoiceRoom(announce = true) {
         if (rtc.roomId && me) {
-          db.ref(`voice/${rtc.roomId}/${me.uid}`).remove();
-          db.ref(`rtc_signals/${rtc.roomId}/${me.uid}`).remove();
+          try { db.ref(`voice/${rtc.roomId}/${me.uid}`).remove(); } catch (e) {}
         }
-        if (rtc.signalRef) { rtc.signalRef.off(); rtc.signalRef = null; }
-        if (rtc.timerId) clearInterval(rtc.timerId);
-        if (rtc.micRafId) cancelAnimationFrame(rtc.micRafId);
-        if (rtc.localStream) rtc.localStream.getTracks().forEach((t) => t.stop());
-        if (rtc.videoStream) rtc.videoStream.getTracks().forEach((t) => t.stop());
-        if (rtc.screenStream) rtc.screenStream.getTracks().forEach((t) => t.stop());
-        Object.keys(rtc.peers).forEach((uid) => cleanupPeer(uid));
+        if (rtc.timerId) { clearInterval(rtc.timerId); rtc.timerId = null; }
+
+        if (rtc.localAudioTrack) {
+          try { rtc.localAudioTrack.stop(); rtc.localAudioTrack.close(); } catch (e) {}
+          rtc.localAudioTrack = null;
+        }
+        if (rtc.localVideoTrack) {
+          try { rtc.localVideoTrack.stop(); rtc.localVideoTrack.close(); } catch (e) {}
+          rtc.localVideoTrack = null;
+        }
+        if (rtc.localScreenTrack) {
+          try { rtc.localScreenTrack.stop(); rtc.localScreenTrack.close(); } catch (e) {}
+          rtc.localScreenTrack = null;
+        }
+        if (rtc.screenClient) {
+          try { await rtc.screenClient.leave(); } catch (e) {}
+          rtc.screenClient = null;
+        }
+        if (rtc.client) {
+          try { await rtc.client.leave(); } catch (e) {}
+          rtc.client = null;
+        }
 
         rtc.connected = false; rtc.roomId = null; rtc.label = ''; rtc.serverName = '';
-        rtc.cameraOn = false; rtc.screenOn = false; rtc.localStream = null;
-        rtc.videoStream = null; rtc.screenStream = null; rtc.analyser = null; rtc.localSpeaking = false;
+        rtc.cameraOn = false; rtc.screenOn = false; rtc.localSpeaking = false;
+        rtc.remoteAudioTracks = {}; rtc.remoteVideoTracks = {}; rtc.remoteScreenTracks = {};
+        rtc.peerStates = {}; rtc.speakingMap = {};
         const grid = $('voice-participants');
         if (grid) grid.innerHTML = '';
 
@@ -2195,7 +1967,6 @@
         const roomPeers = voicePresence[rtc.roomId] || {};
         const uids = Array.from(new Set([me.uid, ...Object.keys(roomPeers)]));
 
-        // Remove tiles for users who left
         Array.from(grid.children).forEach((child) => {
           const cid = child.dataset.uid;
           if (cid && !uids.includes(cid)) child.remove();
@@ -2204,13 +1975,13 @@
         uids.forEach((uid) => {
           const isMe = uid === me.uid;
           const p = isMe ? me : (roomPeers[uid] || getUser(uid));
-          const speaking = isMe && rtc.localSpeaking;
+          const speaking = Boolean(rtc.speakingMap[uid]);
 
-          const localVidStream = isMe ? (rtc.screenOn ? rtc.screenStream : (rtc.cameraOn ? rtc.videoStream : null)) : null;
-          const remoteVidStream = !isMe ? rtc.remoteVideoStreams[uid] : null;
-          const activeRemoteVideoTrack = remoteVidStream ? remoteVidStream.getVideoTracks().find((t) => t.readyState === 'live' && t.enabled) : null;
-          const targetStream = isMe ? localVidStream : (activeRemoteVideoTrack ? remoteVidStream : null);
-          const isScreenMode = isMe ? rtc.screenOn : Boolean(p.screenOn);
+          const screenTrack = isMe ? rtc.localScreenTrack : rtc.remoteScreenTracks[uid];
+          const camTrack = isMe ? rtc.localVideoTrack : rtc.remoteVideoTracks[uid];
+          const activeTrack = screenTrack || camTrack || null;
+          const isScreenMode = Boolean(screenTrack);
+          const trackKey = activeTrack ? (activeTrack.getTrackId ? activeTrack.getTrackId() : 'track_' + (isScreenMode ? 's' : 'c')) : 'none';
 
           let tile = document.getElementById('voice-tile-' + uid);
           if (!tile) {
@@ -2220,34 +1991,27 @@
             grid.appendChild(tile);
           }
 
-          tile.className = `relative ${isScreenMode ? 'w-64 sm:w-80 h-40 sm:h-48' : 'w-40 sm:w-52 h-28 sm:h-36'} rounded-xl bg-[#2b2d31] flex items-center justify-center overflow-hidden border border-[#3f4147]/50 transition-all ${speaking ? 'speaking-ring' : ''}`;
+          tile.className = `relative ${isScreenMode ? 'w-72 sm:w-96 h-44 sm:h-56' : 'w-40 sm:w-52 h-28 sm:h-36'} rounded-xl bg-[#2b2d31] flex items-center justify-center overflow-hidden border border-[#3f4147]/50 transition-all ${speaking ? 'speaking-ring' : ''}`;
 
-          let videoEl = tile.querySelector('video');
+          let playerBox = tile.querySelector('.agora-player');
           let avatarEl = tile.querySelector('.tile-avatar');
 
-          if (targetStream) {
+          if (activeTrack) {
             if (avatarEl) avatarEl.remove();
-            if (!videoEl) {
-              videoEl = document.createElement('video');
-              videoEl.autoplay = true;
-              videoEl.muted = true;
-              videoEl.playsInline = true;
-              videoEl.setAttribute('playsinline', '');
-              videoEl.onloadedmetadata = () => {
-                videoEl.play().catch(() => {});
-              };
-              tile.insertBefore(videoEl, tile.firstChild);
+            if (!playerBox) {
+              playerBox = document.createElement('div');
+              playerBox.className = 'agora-player w-full h-full bg-black';
+              tile.insertBefore(playerBox, tile.firstChild);
             }
-            videoEl.className = `w-full h-full ${isScreenMode ? 'object-contain bg-black' : 'object-cover bg-black'}`;
-            if (videoEl.srcObject !== targetStream) {
-              videoEl.srcObject = targetStream;
-              videoEl.play().catch(() => {});
+            if (playerBox.dataset.trackKey !== trackKey) {
+              playerBox.innerHTML = '';
+              playerBox.dataset.trackKey = trackKey;
+              try {
+                activeTrack.play(playerBox, { fit: isScreenMode ? 'contain' : 'cover', mirror: isMe && !isScreenMode });
+              } catch (e) {}
             }
           } else {
-            if (videoEl) {
-              videoEl.srcObject = null;
-              videoEl.remove();
-            }
+            if (playerBox) playerBox.remove();
             if (!avatarEl) {
               avatarEl = document.createElement('div');
               avatarEl.className = 'tile-avatar w-14 h-14 rounded-full flex items-center justify-center text-white text-lg font-bold';
@@ -2257,22 +2021,18 @@
             avatarEl.textContent = initials(p.name);
           }
 
-          // Update label without destroying video
           let lbl = tile.querySelector('.tile-label');
           if (!lbl) {
             lbl = document.createElement('div');
-            lbl.className = 'tile-label absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium flex items-center gap-1';
+            lbl.className = 'tile-label absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium flex items-center gap-1 z-10';
             tile.appendChild(lbl);
           }
-          const connState = !isMe ? (rtc.peerStates[uid] || '') : '';
           const connDot = !isMe
-            ? (connState === 'connected' || connState === 'completed'
-              ? '<span class="w-2 h-2 rounded-full bg-[#23a559]" title="WebRTC Bağlı"></span>'
-              : connState === 'failed'
-              ? '<span class="w-2 h-2 rounded-full bg-[#f23f43]" title="Bağlantı Hatası"></span>'
-              : '<span class="w-2 h-2 rounded-full bg-[#f0b232] animate-pulse" title="Bağlanıyor..."></span>')
+            ? (rtc.peerStates[uid] === 'connected'
+              ? '<span class="w-2 h-2 rounded-full bg-[#23a559]" title="Agora Bağlı"></span>'
+              : '<span class="w-2 h-2 rounded-full bg-[#f0b232] animate-pulse" title="Bekleniyor..."></span>')
             : '';
-          lbl.innerHTML = `${connDot}<span>${escapeHtml(p.name)}</span>${(isMe ? muted : p.muted) ? `<i data-lucide="mic-off" class="w-3 h-3 text-[#f23f43]"></i>` : ''}`;
+          lbl.innerHTML = `${connDot}<span>${escapeHtml(p.name)}${isScreenMode ? ' • Ekran' : ''}</span>${(isMe ? muted : p.muted) ? `<i data-lucide="mic-off" class="w-3 h-3 text-[#f23f43]"></i>` : ''}`;
         });
       }
 
@@ -2555,11 +2315,9 @@
         if (recBtn) {
           recBtn.addEventListener('click', async () => {
             if (!rtc.connected || !rtc.roomId) return;
-            setVoiceDiag('Tüm bağlantılar yenileniyor...');
-            Object.keys(rtc.peers).forEach((uid) => cleanupPeer(uid));
-            const snap = await db.ref(`voice/${rtc.roomId}`).once('value');
-            const others = Object.keys(snap.val() || {}).filter((uid) => uid !== me.uid);
-            for (const uid of others) await createOfferTo(uid);
+            const { kind, roomId, label, serverName, cameraOn } = rtc;
+            await leaveVoiceRoom(false);
+            await joinVoiceRoom(kind, roomId, label, serverName, cameraOn);
           });
         }
 
@@ -2683,7 +2441,9 @@
 
       function toggleMute() {
         muted = !muted;
-        if (rtc.localStream) rtc.localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
+        if (rtc.localAudioTrack) {
+          try { rtc.localAudioTrack.setEnabled(!muted); } catch (e) {}
+        }
         if (rtc.connected && rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}/muted`).set(muted);
         playSound(muted ? 'mute' : 'unmute');
         renderUserPanel(); renderVoiceUI(); refreshIcons();
@@ -2692,8 +2452,12 @@
       function toggleDeafen() {
         deafened = !deafened;
         if (deafened && !muted) muted = true;
-        if (rtc.localStream) rtc.localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
-        document.querySelectorAll('#remote-audio-container audio').forEach((a) => (a.muted = deafened));
+        if (rtc.localAudioTrack) {
+          try { rtc.localAudioTrack.setEnabled(!muted); } catch (e) {}
+        }
+        Object.values(rtc.remoteAudioTracks).forEach((t) => {
+          try { t.setVolume(deafened ? 0 : 100); } catch (e) {}
+        });
         if (rtc.connected && rtc.roomId && me) db.ref(`voice/${rtc.roomId}/${me.uid}`).update({ muted, deafened });
         playSound(deafened ? 'mute' : 'unmute');
         renderUserPanel(); renderVoiceUI(); refreshIcons();
