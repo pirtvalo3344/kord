@@ -1640,7 +1640,26 @@
 
       function baseUidOf(agoraUid) {
         const s = String(agoraUid || '');
-        return s.endsWith('_screen') ? s.slice(0, -7) : s;
+        return s.endsWith('_scr') ? s.slice(0, -4) : (s.endsWith('_screen') ? s.slice(0, -7) : s);
+      }
+
+      // Agora channel names must be <= 64 bytes (DM roomIds with 2 Firebase UIDs are 65 bytes!)
+      function agoraChannelName(roomId) {
+        const clean = String(roomId || 'kord').replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (clean.length <= 60) return clean;
+        let h1 = 0x811c9dc5;
+        let h2 = 0x9e3779b9;
+        for (let i = 0; i < clean.length; i++) {
+          const c = clean.charCodeAt(i);
+          h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+          h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+        }
+        return 'kord_' + h1.toString(36) + '_' + h2.toString(36);
+      }
+
+      function agoraUidOf(uid, isScreen = false) {
+        const clean = String(uid || 'u').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 50);
+        return isScreen ? clean + '_scr' : clean;
       }
 
       async function joinVoiceRoom(kind, roomId, label, serverName = '', withVideo = false) {
@@ -1682,9 +1701,9 @@
           client.on('user-published', async (user, mediaType) => {
             const rawUid = String(user.uid);
             // Ignore our own screen-share client loopback
-            if (rawUid === me.uid + '_screen') return;
+            if (rawUid === agoraUidOf(me.uid, true)) return;
             const bUid = baseUidOf(rawUid);
-            const isScreen = rawUid.endsWith('_screen');
+            const isScreen = rawUid.endsWith('_scr') || rawUid.endsWith('_screen');
 
             try {
               await client.subscribe(user, mediaType);
@@ -1713,9 +1732,9 @@
 
           client.on('user-unpublished', (user, mediaType) => {
             const rawUid = String(user.uid);
-            if (rawUid === me.uid + '_screen') return;
+            if (rawUid === agoraUidOf(me.uid, true)) return;
             const bUid = baseUidOf(rawUid);
-            const isScreen = rawUid.endsWith('_screen');
+            const isScreen = rawUid.endsWith('_scr') || rawUid.endsWith('_screen');
             if (mediaType === 'audio') {
               delete rtc.remoteAudioTracks[bUid];
             } else if (mediaType === 'video') {
@@ -1727,9 +1746,9 @@
 
           client.on('user-left', (user) => {
             const rawUid = String(user.uid);
-            if (rawUid === me.uid + '_screen') return;
+            if (rawUid === agoraUidOf(me.uid, true)) return;
             const bUid = baseUidOf(rawUid);
-            if (rawUid.endsWith('_screen')) {
+            if (rawUid.endsWith('_scr') || rawUid.endsWith('_screen')) {
               delete rtc.remoteScreenTracks[bUid];
             } else {
               delete rtc.remoteAudioTracks[bUid];
@@ -1756,7 +1775,7 @@
           });
 
           // Join Agora channel using Firebase roomId and string UID
-          await client.join(AGORA_APP_ID, roomId, null, me.uid);
+          await client.join(AGORA_APP_ID, agoraChannelName(roomId), null, agoraUidOf(me.uid, false));
 
           // Create & publish microphone track
           try {
@@ -1866,7 +1885,7 @@
             if (rtc.screenOn) toggleScreenShare();
           });
 
-          await screenClient.join(AGORA_APP_ID, rtc.roomId, null, me.uid + '_screen');
+          await screenClient.join(AGORA_APP_ID, agoraChannelName(rtc.roomId), null, agoraUidOf(me.uid, true));
           await screenClient.publish([screenTrack]);
           db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(true);
           setVoiceDiag('Ekran paylaşımı yayında ✓');
