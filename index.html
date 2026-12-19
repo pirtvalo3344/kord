@@ -474,9 +474,29 @@
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:stun2.l.google.com:19302' },
-          { urls: 'stun:stun3.l.google.com:19302' }
-        ]
+          { urls: 'stun:stun.relay.metered.ca:80' },
+          {
+            urls: 'turn:global.relay.metered.ca:80',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+          },
+          {
+            urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+          },
+          {
+            urls: 'turn:global.relay.metered.ca:443',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+          },
+          {
+            urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+          }
+        ],
+        iceCandidatePoolSize: 4
       };
 
       const AVATAR_COLORS = ['#5865f2', '#23a559', '#eb459e', '#f0b232', '#00a8fc', '#9b59b6', '#e67e22'];
@@ -621,7 +641,11 @@
         micRafId: null,
         localSpeaking: false,
         peers: {}, // { remoteUid: RTCPeerConnection }
-        remoteStreams: {}, // { remoteUid: MediaStream }
+        iceQueues: {}, // { remoteUid: RTCIceCandidateInit[] }
+        peerStates: {}, // { remoteUid: string }
+        remoteAudioStreams: {}, // { remoteUid: MediaStream }
+        remoteVideoStreams: {}, // { remoteUid: MediaStream }
+        remoteStreams: {}, // kept for compat
         signalRef: null
       };
 
@@ -1650,10 +1674,16 @@
         rtc.startedAt = Date.now();
         playSound('join');
 
-        // Get microphone stream
+        // Get microphone stream with echo cancellation & noise suppression
         try {
           if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+              }
+            });
             rtc.localStream = stream;
             stream.getAudioTracks().forEach((t) => (t.enabled = !muted));
             const ctx = getAudioCtx();
@@ -1665,11 +1695,14 @@
               rtc.analyser = analyser;
               monitorMic();
             }
-            $('mic-hint').textContent = 'Canlı mikrofon bağlı (WebRTC)';
+            $('mic-hint').textContent = 'Canlı mikrofon bağlı (WebRTC + TURN)';
           }
         } catch (e) {
           $('mic-hint').textContent = 'Mikrofon izni verilmedi — sadece dinleme modu';
         }
+
+        // Ensure Web Audio context unlocked for remote playback
+        getAudioCtx();
 
         if (withVideo) await toggleCamera();
 
@@ -1714,12 +1747,85 @@
         showToast(`${label} odasına bağlandın`, 'success');
       }
 
+      function serializeSdp(desc) {
+        return { type: desc.type, sdp: desc.sdp };
+      }
+
+      function attachRemoteAudio(remoteUid, track) {
+        let stream = rtc.remoteAudioStreams[remoteUid];
+        if (!stream) {
+          stream = new MediaStream();
+          rtc.remoteAudioStreams[remoteUid] = stream;
+        }
+        // Replace old audio track if present
+        stream.getAudioTracks().forEach((oldT) => {
+          if (oldT.id !== track.id) stream.removeTrack(oldT);
+        });
+        if (!stream.getAudioTracks().some((t) => t.id === track.id)) {
+          stream.addTrack(track);
+        }
+
+        let audioEl = document.getElementById('remote-audio-' + remoteUid);
+        if (!audioEl) {
+          audioEl = document.createElement('audio');
+          audioEl.id = 'remote-audio-' + remoteUid;
+          audioEl.autoplay = true;
+          audioEl.playsInline = true;
+          audioEl.controls = false;
+          $('remote-audio-container').appendChild(audioEl);
+        }
+        if (audioEl.srcObject !== stream) audioEl.srcObject = stream;
+        audioEl.muted = deafened;
+        audioEl.volume = 1.0;
+        const p = audioEl.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            // Unlock audio playback on next click if browser blocked autoplay
+            const unlock = () => {
+              audioEl.play().catch(() => {});
+              document.removeEventListener('click', unlock);
+            };
+            document.addEventListener('click', unlock, { once: true });
+          });
+        }
+      }
+
+      function attachRemoteVideo(remoteUid, track) {
+        let stream = rtc.remoteVideoStreams[remoteUid];
+        if (!stream) {
+          stream = new MediaStream();
+          rtc.remoteVideoStreams[remoteUid] = stream;
+        }
+        // Replace previous video track so screen share cleanly replaces camera or vice versa
+        stream.getVideoTracks().forEach((oldT) => {
+          if (oldT.id !== track.id) stream.removeTrack(oldT);
+        });
+        if (!stream.getVideoTracks().some((t) => t.id === track.id)) {
+          stream.addTrack(track);
+        }
+        track.onended = () => {
+          if (rtc.remoteVideoStreams[remoteUid]) {
+            rtc.remoteVideoStreams[remoteUid].removeTrack(track);
+          }
+          renderVoiceParticipants();
+        };
+        track.onmute = () => {
+          renderVoiceParticipants();
+        };
+        track.onunmute = () => {
+          renderVoiceParticipants();
+        };
+        renderVoiceParticipants();
+      }
+
       function getOrCreatePeer(remoteUid) {
         if (rtc.peers[remoteUid]) return rtc.peers[remoteUid];
         const pc = new RTCPeerConnection(ICE_SERVERS);
+        rtc.iceQueues[remoteUid] = [];
+        rtc.peerStates[remoteUid] = 'connecting';
 
         if (rtc.localStream) {
-          rtc.localStream.getTracks().forEach((t) => pc.addTrack(t, rtc.localStream));
+          rtc.localStream.getAudioTracks().forEach((t) => pc.addTrack(t, rtc.localStream));
         }
         if (rtc.videoStream) {
           rtc.videoStream.getVideoTracks().forEach((t) => pc.addTrack(t, rtc.videoStream));
@@ -1740,49 +1846,70 @@
         };
 
         pc.ontrack = (e) => {
-          const stream = e.streams[0];
-          if (!stream) return;
-          rtc.remoteStreams[remoteUid] = stream;
-
-          let audioEl = document.getElementById('remote-audio-' + remoteUid);
-          if (!audioEl) {
-            audioEl = document.createElement('audio');
-            audioEl.id = 'remote-audio-' + remoteUid;
-            audioEl.autoplay = true;
-            audioEl.playsInline = true;
-            $('remote-audio-container').appendChild(audioEl);
+          const track = e.track;
+          if (!track) return;
+          if (track.kind === 'audio') {
+            attachRemoteAudio(remoteUid, track);
+          } else if (track.kind === 'video') {
+            attachRemoteVideo(remoteUid, track);
           }
-          audioEl.srcObject = stream;
-          audioEl.muted = deafened;
-          audioEl.play().catch(() => {});
+        };
 
+        pc.oniceconnectionstatechange = () => {
+          const s = pc.iceConnectionState;
+          rtc.peerStates[remoteUid] = s;
+          if (s === 'connected' || s === 'completed') {
+            $('mic-hint').textContent = 'Ses bağlantısı kuruldu (WebRTC aktif)';
+          } else if (s === 'failed') {
+            $('mic-hint').textContent = 'Bağlantı koptu, yeniden deneniyor...';
+            try { if (pc.restartIce) pc.restartIce(); } catch (err) {}
+          }
           renderVoiceParticipants();
         };
 
         pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          const s = pc.connectionState;
+          rtc.peerStates[remoteUid] = s;
+          // Do NOT destroy peer on transient 'disconnected' state during renegotiation
+          if (s === 'closed') {
             cleanupPeer(remoteUid);
+          } else if (s === 'failed') {
+            setTimeout(() => {
+              if (rtc.peers[remoteUid] === pc && pc.connectionState === 'failed') {
+                createOfferTo(remoteUid);
+              }
+            }, 1500);
           }
+          renderVoiceParticipants();
         };
 
         rtc.peers[remoteUid] = pc;
         return pc;
       }
 
+      async function flushIceQueue(remoteUid, pc) {
+        const q = rtc.iceQueues[remoteUid];
+        if (!q || q.length === 0) return;
+        while (q.length > 0) {
+          const cand = q.shift();
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch (err) {}
+        }
+      }
+
       async function createOfferTo(remoteUid) {
         try {
           const pc = getOrCreatePeer(remoteUid);
-          const offer = await pc.createOffer();
+          const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
           await pc.setLocalDescription(offer);
           await db.ref(`rtc_signals/${rtc.roomId}/${remoteUid}`).push({
             from: me.uid,
             type: 'offer',
-            payload: offer,
+            payload: serializeSdp(pc.localDescription),
             ts: Date.now()
           });
-        } catch (err) {
-          // Non-fatal offer error
-        }
+        } catch (err) {}
       }
 
       async function handleRtcSignal(remoteUid, type, payload) {
@@ -1790,22 +1917,29 @@
           const pc = getOrCreatePeer(remoteUid);
           if (type === 'offer') {
             await pc.setRemoteDescription(new RTCSessionDescription(payload));
+            await flushIceQueue(remoteUid, pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             await db.ref(`rtc_signals/${rtc.roomId}/${remoteUid}`).push({
               from: me.uid,
               type: 'answer',
-              payload: answer,
+              payload: serializeSdp(pc.localDescription),
               ts: Date.now()
             });
           } else if (type === 'answer') {
-            await pc.setRemoteDescription(new RTCSessionDescription(payload));
+            if (pc.signalingState === 'have-local-offer') {
+              await pc.setRemoteDescription(new RTCSessionDescription(payload));
+              await flushIceQueue(remoteUid, pc);
+            }
           } else if (type === 'ice' && payload) {
-            await pc.addIceCandidate(new RTCIceCandidate(payload));
+            if (pc.remoteDescription && pc.remoteDescription.type) {
+              await pc.addIceCandidate(new RTCIceCandidate(payload));
+            } else {
+              if (!rtc.iceQueues[remoteUid]) rtc.iceQueues[remoteUid] = [];
+              rtc.iceQueues[remoteUid].push(payload);
+            }
           }
-        } catch (err) {
-          // Ignore transient ICE errors
-        }
+        } catch (err) {}
       }
 
       function cleanupPeer(remoteUid) {
@@ -1813,6 +1947,10 @@
           try { rtc.peers[remoteUid].close(); } catch (e) {}
           delete rtc.peers[remoteUid];
         }
+        delete rtc.iceQueues[remoteUid];
+        delete rtc.peerStates[remoteUid];
+        delete rtc.remoteAudioStreams[remoteUid];
+        delete rtc.remoteVideoStreams[remoteUid];
         delete rtc.remoteStreams[remoteUid];
         const a = document.getElementById('remote-audio-' + remoteUid);
         if (a) a.remove();
@@ -1825,6 +1963,18 @@
         }
       }
 
+      function setLocalVideoTrack(newTrack, stream) {
+        // Use replaceTrack when a video sender exists to avoid black-screen glitches during renegotiation
+        Object.values(rtc.peers).forEach((pc) => {
+          const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+          if (videoSender) {
+            videoSender.replaceTrack(newTrack).catch(() => {});
+          } else if (newTrack && stream) {
+            pc.addTrack(newTrack, stream);
+          }
+        });
+      }
+
       async function toggleCamera() {
         if (!rtc.connected) return;
         if (rtc.cameraOn) {
@@ -1833,7 +1983,14 @@
             rtc.videoStream.getTracks().forEach((t) => {
               Object.values(rtc.peers).forEach((pc) => {
                 const sender = pc.getSenders().find((s) => s.track === t);
-                if (sender) pc.removeTrack(sender);
+                if (sender) {
+                  if (rtc.screenOn && rtc.screenStream) {
+                    const st = rtc.screenStream.getVideoTracks()[0];
+                    if (st) sender.replaceTrack(st).catch(() => {});
+                  } else {
+                    pc.removeTrack(sender);
+                  }
+                }
               });
               t.stop();
             });
@@ -1845,14 +2002,15 @@
           return;
         }
         try {
-          const vs = await navigator.mediaDevices.getUserMedia({ video: true });
+          const vs = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
           rtc.videoStream = vs;
           rtc.cameraOn = true;
-          vs.getVideoTracks().forEach((t) => {
-            Object.values(rtc.peers).forEach((pc) => pc.addTrack(t, vs));
-          });
+          const vt = vs.getVideoTracks()[0];
+          if (vt && !rtc.screenOn) {
+            setLocalVideoTrack(vt, vs);
+            await renegotiateAll();
+          }
           if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/cameraOn`).set(true);
-          await renegotiateAll();
           showToast('Kamera açıldı', 'success');
         } catch (e) {
           showToast('Kamera açılamadı', 'error');
@@ -1868,7 +2026,14 @@
             rtc.screenStream.getTracks().forEach((t) => {
               Object.values(rtc.peers).forEach((pc) => {
                 const sender = pc.getSenders().find((s) => s.track === t);
-                if (sender) pc.removeTrack(sender);
+                if (sender) {
+                  if (rtc.cameraOn && rtc.videoStream) {
+                    const vt = rtc.videoStream.getVideoTracks()[0];
+                    if (vt) sender.replaceTrack(vt).catch(() => {});
+                  } else {
+                    pc.removeTrack(sender);
+                  }
+                }
               });
               t.stop();
             });
@@ -1884,13 +2049,18 @@
             showToast('Bu cihaz ekran paylaşımını desteklemiyor', 'error');
             return;
           }
-          const ss = await navigator.mediaDevices.getDisplayMedia({ video: true });
+          const ss = await navigator.mediaDevices.getDisplayMedia({
+            video: { cursor: 'always' },
+            audio: false
+          });
           rtc.screenStream = ss;
           rtc.screenOn = true;
-          ss.getVideoTracks().forEach((t) => {
-            Object.values(rtc.peers).forEach((pc) => pc.addTrack(t, ss));
-            t.addEventListener('ended', () => { if (rtc.screenOn) toggleScreenShare(); });
-          });
+          const st = ss.getVideoTracks()[0];
+          if (st) {
+            st.contentHint = 'detail';
+            st.addEventListener('ended', () => { if (rtc.screenOn) toggleScreenShare(); });
+            setLocalVideoTrack(st, ss);
+          }
           if (rtc.roomId) db.ref(`voice/${rtc.roomId}/${me.uid}/screenOn`).set(true);
           await renegotiateAll();
           showToast('Ekran paylaşımı başladı', 'success');
@@ -1908,10 +2078,12 @@
           rtc.analyser.getByteFrequencyData(data);
           let sum = 0;
           for (let i = 0; i < data.length; i++) sum += data[i];
-          const speaking = !muted && (sum / data.length) > 16;
+          const speaking = !muted && (sum / data.length) > 14;
           if (speaking !== rtc.localSpeaking) {
             rtc.localSpeaking = speaking;
-            renderVoiceParticipants();
+            // Only toggle ring class on my tile instead of destroying <video> elements!
+            const myTile = document.getElementById('voice-tile-' + (me ? me.uid : ''));
+            if (myTile) myTile.classList.toggle('speaking-ring', speaking);
             renderSidebar();
           }
           rtc.micRafId = requestAnimationFrame(loop);
@@ -1935,6 +2107,8 @@
         rtc.connected = false; rtc.roomId = null; rtc.label = ''; rtc.serverName = '';
         rtc.cameraOn = false; rtc.screenOn = false; rtc.localStream = null;
         rtc.videoStream = null; rtc.screenStream = null; rtc.analyser = null; rtc.localSpeaking = false;
+        const grid = $('voice-participants');
+        if (grid) grid.innerHTML = '';
 
         if (announce) { playSound('leave'); showToast('Sesli odadan ayrıldın'); }
         renderVoiceUI(); renderSidebar(); refreshIcons();
@@ -1979,44 +2153,88 @@
       function renderVoiceParticipants() {
         const grid = $('voice-participants');
         if (!grid || !rtc.roomId) return;
-        grid.innerHTML = '';
 
         const roomPeers = voicePresence[rtc.roomId] || {};
         const uids = Array.from(new Set([me.uid, ...Object.keys(roomPeers)]));
+
+        // Remove tiles for users who left
+        Array.from(grid.children).forEach((child) => {
+          const cid = child.dataset.uid;
+          if (cid && !uids.includes(cid)) child.remove();
+        });
 
         uids.forEach((uid) => {
           const isMe = uid === me.uid;
           const p = isMe ? me : (roomPeers[uid] || getUser(uid));
           const speaking = isMe && rtc.localSpeaking;
 
-          const tile = document.createElement('div');
-          tile.className = `relative w-40 sm:w-52 h-28 sm:h-36 rounded-xl bg-[#2b2d31] flex items-center justify-center overflow-hidden border border-[#3f4147]/50 ${speaking ? 'speaking-ring' : ''}`;
-
           const localVidStream = isMe ? (rtc.screenOn ? rtc.screenStream : (rtc.cameraOn ? rtc.videoStream : null)) : null;
-          const remoteStream = !isMe ? rtc.remoteStreams[uid] : null;
-          const hasRemoteVideo = remoteStream && remoteStream.getVideoTracks().length > 0;
+          const remoteVidStream = !isMe ? rtc.remoteVideoStreams[uid] : null;
+          const activeRemoteVideoTrack = remoteVidStream ? remoteVidStream.getVideoTracks().find((t) => t.readyState === 'live' && t.enabled) : null;
+          const targetStream = isMe ? localVidStream : (activeRemoteVideoTrack ? remoteVidStream : null);
+          const isScreenMode = isMe ? rtc.screenOn : Boolean(p.screenOn);
 
-          if (localVidStream) {
-            const v = document.createElement('video');
-            v.autoplay = true; v.muted = true; v.playsInline = true;
-            v.srcObject = localVidStream;
-            v.className = `w-full h-full ${rtc.screenOn ? 'object-contain bg-black' : 'object-cover'}`;
-            tile.appendChild(v);
-          } else if (hasRemoteVideo) {
-            const v = document.createElement('video');
-            v.autoplay = true; v.muted = true; v.playsInline = true;
-            v.srcObject = remoteStream;
-            v.className = 'w-full h-full object-cover bg-black';
-            tile.appendChild(v);
-          } else {
-            tile.innerHTML = `<div class="w-14 h-14 rounded-full flex items-center justify-center text-white text-lg font-bold" style="background:${p.color || '#5865f2'}">${escapeHtml(initials(p.name))}</div>`;
+          let tile = document.getElementById('voice-tile-' + uid);
+          if (!tile) {
+            tile = document.createElement('div');
+            tile.id = 'voice-tile-' + uid;
+            tile.dataset.uid = uid;
+            grid.appendChild(tile);
           }
 
-          const lbl = document.createElement('div');
-          lbl.className = 'absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[11px] font-medium flex items-center gap-1';
-          lbl.innerHTML = `<span>${escapeHtml(p.name)}</span>${(isMe ? muted : p.muted) ? `<i data-lucide="mic-off" class="w-3 h-3 text-[#f23f43]"></i>` : ''}`;
-          tile.appendChild(lbl);
-          grid.appendChild(tile);
+          tile.className = `relative ${isScreenMode ? 'w-64 sm:w-80 h-40 sm:h-48' : 'w-40 sm:w-52 h-28 sm:h-36'} rounded-xl bg-[#2b2d31] flex items-center justify-center overflow-hidden border border-[#3f4147]/50 transition-all ${speaking ? 'speaking-ring' : ''}`;
+
+          let videoEl = tile.querySelector('video');
+          let avatarEl = tile.querySelector('.tile-avatar');
+
+          if (targetStream) {
+            if (avatarEl) avatarEl.remove();
+            if (!videoEl) {
+              videoEl = document.createElement('video');
+              videoEl.autoplay = true;
+              videoEl.muted = true;
+              videoEl.playsInline = true;
+              videoEl.setAttribute('playsinline', '');
+              videoEl.onloadedmetadata = () => {
+                videoEl.play().catch(() => {});
+              };
+              tile.insertBefore(videoEl, tile.firstChild);
+            }
+            videoEl.className = `w-full h-full ${isScreenMode ? 'object-contain bg-black' : 'object-cover bg-black'}`;
+            if (videoEl.srcObject !== targetStream) {
+              videoEl.srcObject = targetStream;
+              videoEl.play().catch(() => {});
+            }
+          } else {
+            if (videoEl) {
+              videoEl.srcObject = null;
+              videoEl.remove();
+            }
+            if (!avatarEl) {
+              avatarEl = document.createElement('div');
+              avatarEl.className = 'tile-avatar w-14 h-14 rounded-full flex items-center justify-center text-white text-lg font-bold';
+              tile.insertBefore(avatarEl, tile.firstChild);
+            }
+            avatarEl.style.backgroundColor = p.color || '#5865f2';
+            avatarEl.textContent = initials(p.name);
+          }
+
+          // Update label without destroying video
+          let lbl = tile.querySelector('.tile-label');
+          if (!lbl) {
+            lbl = document.createElement('div');
+            lbl.className = 'tile-label absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium flex items-center gap-1';
+            tile.appendChild(lbl);
+          }
+          const connState = !isMe ? (rtc.peerStates[uid] || '') : '';
+          const connDot = !isMe
+            ? (connState === 'connected' || connState === 'completed'
+              ? '<span class="w-2 h-2 rounded-full bg-[#23a559]" title="WebRTC Bağlı"></span>'
+              : connState === 'failed'
+              ? '<span class="w-2 h-2 rounded-full bg-[#f23f43]" title="Bağlantı Hatası"></span>'
+              : '<span class="w-2 h-2 rounded-full bg-[#f0b232] animate-pulse" title="Bağlanıyor..."></span>')
+            : '';
+          lbl.innerHTML = `${connDot}<span>${escapeHtml(p.name)}</span>${(isMe ? muted : p.muted) ? `<i data-lucide="mic-off" class="w-3 h-3 text-[#f23f43]"></i>` : ''}`;
         });
       }
 
