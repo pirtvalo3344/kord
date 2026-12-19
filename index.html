@@ -347,7 +347,10 @@
             <h2 id="voice-stage-title" class="text-sm font-semibold text-white truncate">Sesli Oda</h2>
             <span class="text-[11px] px-2 py-0.5 rounded bg-[#23a559]/20 text-[#23a559] font-medium shrink-0">WebRTC</span>
           </div>
-          <button id="btn-voice-minimize" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Küçült</button>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-voice-reconnect" title="WebRTC bağlantısını yenile" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Yeniden Bağlan</button>
+            <button id="btn-voice-minimize" class="text-xs px-2.5 py-1 rounded bg-[#2b2d31] hover:bg-[#3f4147] text-[#dbdee1] cursor-pointer">Küçült</button>
+          </div>
         </div>
 
         <div id="voice-participants" class="flex flex-wrap items-center justify-center gap-3 w-full overflow-y-auto py-1"></div>
@@ -474,14 +477,9 @@
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
-          { urls: 'stun:stun.relay.metered.ca:80' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
           {
             urls: 'turn:global.relay.metered.ca:80',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-          },
-          {
-            urls: 'turn:global.relay.metered.ca:80?transport=tcp',
             username: 'openrelayproject',
             credential: 'openrelayproject'
           },
@@ -491,12 +489,12 @@
             credential: 'openrelayproject'
           },
           {
-            urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+            urls: 'turn:global.relay.metered.ca:443?transport=tcp',
             username: 'openrelayproject',
             credential: 'openrelayproject'
           }
         ],
-        iceCandidatePoolSize: 4
+        iceCandidatePoolSize: 2
       };
 
       const AVATAR_COLORS = ['#5865f2', '#23a559', '#eb459e', '#f0b232', '#00a8fc', '#9b59b6', '#e67e22'];
@@ -643,6 +641,8 @@
         peers: {}, // { remoteUid: RTCPeerConnection }
         iceQueues: {}, // { remoteUid: RTCIceCandidateInit[] }
         peerStates: {}, // { remoteUid: string }
+        peerMeta: {}, // { remoteUid: { makingOffer, ignoreOffer } }
+        signalChains: {}, // { remoteUid: Promise }
         remoteAudioStreams: {}, // { remoteUid: MediaStream }
         remoteVideoStreams: {}, // { remoteUid: MediaStream }
         remoteStreams: {}, // kept for compat
@@ -1718,20 +1718,31 @@
         });
         myVoiceRef.onDisconnect().remove();
 
-        // Listen for incoming WebRTC signals addressed to me
+        // Listen for incoming WebRTC signals addressed to me (serialized per peer)
         rtc.signalRef = db.ref(`rtc_signals/${roomId}/${me.uid}`);
-        rtc.signalRef.on('child_added', async (snap) => {
+        rtc.signalRef.on('child_added', (snap) => {
           const sig = snap.val();
           snap.ref.remove();
           if (!sig || !sig.from || sig.from === me.uid) return;
-          await handleRtcSignal(sig.from, sig.type, sig.payload);
+          const fromUid = sig.from;
+          const prev = rtc.signalChains[fromUid] || Promise.resolve();
+          rtc.signalChains[fromUid] = prev
+            .then(() => handleRtcSignal(fromUid, sig.type, sig.payload))
+            .catch((err) => {
+              setVoiceDiag('Sinyal hatası: ' + (err && err.message ? err.message : String(err)));
+            });
         });
 
         // Create offers to everyone already inside the room
         const existingSnap = await db.ref(`voice/${roomId}`).once('value');
         const existingPeers = Object.keys(existingSnap.val() || {}).filter((uid) => uid !== me.uid);
-        for (const remoteUid of existingPeers) {
-          await createOfferTo(remoteUid);
+        if (existingPeers.length === 0) {
+          setVoiceDiag('Odadasın — karşı tarafın katılması bekleniyor...');
+        } else {
+          setVoiceDiag(`${existingPeers.length} kişiyle WebRTC el sıkışması başlatılıyor...`);
+          for (const remoteUid of existingPeers) {
+            await createOfferTo(remoteUid);
+          }
         }
 
         if (rtc.timerId) clearInterval(rtc.timerId);
@@ -1747,6 +1758,11 @@
         showToast(`${label} odasına bağlandın`, 'success');
       }
 
+      function setVoiceDiag(msg) {
+        const el = $('mic-hint');
+        if (el) el.textContent = msg;
+      }
+
       function serializeSdp(desc) {
         return { type: desc.type, sdp: desc.sdp };
       }
@@ -1757,7 +1773,6 @@
           stream = new MediaStream();
           rtc.remoteAudioStreams[remoteUid] = stream;
         }
-        // Replace old audio track if present
         stream.getAudioTracks().forEach((oldT) => {
           if (oldT.id !== track.id) stream.removeTrack(oldT);
         });
@@ -1780,7 +1795,7 @@
         const p = audioEl.play();
         if (p && typeof p.catch === 'function') {
           p.catch(() => {
-            // Unlock audio playback on next click if browser blocked autoplay
+            setVoiceDiag('Tarayıcı sesi engelledi — ekrana bir kez tıkla');
             const unlock = () => {
               audioEl.play().catch(() => {});
               document.removeEventListener('click', unlock);
@@ -1788,6 +1803,7 @@
             document.addEventListener('click', unlock, { once: true });
           });
         }
+        setVoiceDiag('Karşı tarafın sesi alındı ✓');
       }
 
       function attachRemoteVideo(remoteUid, track) {
@@ -1796,7 +1812,6 @@
           stream = new MediaStream();
           rtc.remoteVideoStreams[remoteUid] = stream;
         }
-        // Replace previous video track so screen share cleanly replaces camera or vice versa
         stream.getVideoTracks().forEach((oldT) => {
           if (oldT.id !== track.id) stream.removeTrack(oldT);
         });
@@ -1804,17 +1819,12 @@
           stream.addTrack(track);
         }
         track.onended = () => {
-          if (rtc.remoteVideoStreams[remoteUid]) {
-            rtc.remoteVideoStreams[remoteUid].removeTrack(track);
-          }
+          if (rtc.remoteVideoStreams[remoteUid]) rtc.remoteVideoStreams[remoteUid].removeTrack(track);
           renderVoiceParticipants();
         };
-        track.onmute = () => {
-          renderVoiceParticipants();
-        };
-        track.onunmute = () => {
-          renderVoiceParticipants();
-        };
+        track.onmute = () => renderVoiceParticipants();
+        track.onunmute = () => renderVoiceParticipants();
+        setVoiceDiag('Karşı tarafın görüntüsü/ekranı alındı ✓');
         renderVoiceParticipants();
       }
 
@@ -1823,6 +1833,7 @@
         const pc = new RTCPeerConnection(ICE_SERVERS);
         rtc.iceQueues[remoteUid] = [];
         rtc.peerStates[remoteUid] = 'connecting';
+        rtc.peerMeta[remoteUid] = { makingOffer: false, ignoreOffer: false };
 
         if (rtc.localStream) {
           rtc.localStream.getAudioTracks().forEach((t) => pc.addTrack(t, rtc.localStream));
@@ -1848,39 +1859,39 @@
         pc.ontrack = (e) => {
           const track = e.track;
           if (!track) return;
-          if (track.kind === 'audio') {
-            attachRemoteAudio(remoteUid, track);
-          } else if (track.kind === 'video') {
-            attachRemoteVideo(remoteUid, track);
-          }
+          if (track.kind === 'audio') attachRemoteAudio(remoteUid, track);
+          else if (track.kind === 'video') attachRemoteVideo(remoteUid, track);
         };
 
         pc.oniceconnectionstatechange = () => {
           const s = pc.iceConnectionState;
           rtc.peerStates[remoteUid] = s;
           if (s === 'connected' || s === 'completed') {
-            $('mic-hint').textContent = 'Ses bağlantısı kuruldu (WebRTC aktif)';
+            setVoiceDiag('WebRTC bağlandı ✓ (ses ve ekran aktif)');
+          } else if (s === 'checking') {
+            setVoiceDiag('ICE kontrol ediliyor... (bağlanıyor)');
           } else if (s === 'failed') {
-            $('mic-hint').textContent = 'Bağlantı koptu, yeniden deneniyor...';
+            setVoiceDiag('ICE BAŞARISIZ — farklı ağ/NAT engeli olabilir. Yeniden Bağlan dene.');
             try { if (pc.restartIce) pc.restartIce(); } catch (err) {}
+          } else if (s === 'disconnected') {
+            setVoiceDiag('Bağlantı zayıfladı, tekrar kuruluyor...');
           }
           renderVoiceParticipants();
         };
 
         pc.onconnectionstatechange = () => {
           const s = pc.connectionState;
-          rtc.peerStates[remoteUid] = s;
-          // Do NOT destroy peer on transient 'disconnected' state during renegotiation
           if (s === 'closed') {
             cleanupPeer(remoteUid);
+          } else if (s === 'connected') {
+            rtc.peerStates[remoteUid] = 'connected';
+            setVoiceDiag('WebRTC bağlandı ✓');
+            renderVoiceParticipants();
           } else if (s === 'failed') {
-            setTimeout(() => {
-              if (rtc.peers[remoteUid] === pc && pc.connectionState === 'failed') {
-                createOfferTo(remoteUid);
-              }
-            }, 1500);
+            rtc.peerStates[remoteUid] = 'failed';
+            setVoiceDiag('Bağlantı kurulamadı (TURN/güvenlik duvarı engeli).');
+            renderVoiceParticipants();
           }
-          renderVoiceParticipants();
         };
 
         rtc.peers[remoteUid] = pc;
@@ -1899,9 +1910,12 @@
       }
 
       async function createOfferTo(remoteUid) {
+        const pc = getOrCreatePeer(remoteUid);
+        const meta = rtc.peerMeta[remoteUid] || (rtc.peerMeta[remoteUid] = { makingOffer: false, ignoreOffer: false });
         try {
-          const pc = getOrCreatePeer(remoteUid);
+          meta.makingOffer = true;
           const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+          if (pc.signalingState !== 'stable') return;
           await pc.setLocalDescription(offer);
           await db.ref(`rtc_signals/${rtc.roomId}/${remoteUid}`).push({
             from: me.uid,
@@ -1909,14 +1923,32 @@
             payload: serializeSdp(pc.localDescription),
             ts: Date.now()
           });
-        } catch (err) {}
+        } catch (err) {
+          setVoiceDiag('Offer hatası: ' + (err && err.message ? err.message : String(err)));
+        } finally {
+          meta.makingOffer = false;
+        }
       }
 
       async function handleRtcSignal(remoteUid, type, payload) {
+        const pc = getOrCreatePeer(remoteUid);
+        const meta = rtc.peerMeta[remoteUid] || (rtc.peerMeta[remoteUid] = { makingOffer: false, ignoreOffer: false });
+        const polite = me.uid < remoteUid;
+
         try {
-          const pc = getOrCreatePeer(remoteUid);
           if (type === 'offer') {
-            await pc.setRemoteDescription(new RTCSessionDescription(payload));
+            const offerCollision = meta.makingOffer || pc.signalingState !== 'stable';
+            meta.ignoreOffer = !polite && offerCollision;
+            if (meta.ignoreOffer) return;
+
+            if (offerCollision && polite) {
+              await Promise.all([
+                pc.setLocalDescription({ type: 'rollback' }),
+                pc.setRemoteDescription(new RTCSessionDescription(payload))
+              ]);
+            } else {
+              await pc.setRemoteDescription(new RTCSessionDescription(payload));
+            }
             await flushIceQueue(remoteUid, pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
@@ -1933,13 +1965,19 @@
             }
           } else if (type === 'ice' && payload) {
             if (pc.remoteDescription && pc.remoteDescription.type) {
-              await pc.addIceCandidate(new RTCIceCandidate(payload));
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(payload));
+              } catch (err) {
+                if (!meta.ignoreOffer) setVoiceDiag('ICE eklenemedi');
+              }
             } else {
               if (!rtc.iceQueues[remoteUid]) rtc.iceQueues[remoteUid] = [];
               rtc.iceQueues[remoteUid].push(payload);
             }
           }
-        } catch (err) {}
+        } catch (err) {
+          setVoiceDiag('Bağlantı sinyali hatası: ' + (err && err.message ? err.message : String(err)));
+        }
       }
 
       function cleanupPeer(remoteUid) {
@@ -2513,6 +2551,17 @@
         $('btn-stage-leave').addEventListener('click', () => leaveVoiceRoom(true));
         $('btn-voice-disconnect-bar').addEventListener('click', () => leaveVoiceRoom(true));
         $('btn-voice-minimize').addEventListener('click', () => { rtc.minimized = true; renderVoiceUI(); refreshIcons(); });
+        const recBtn = $('btn-voice-reconnect');
+        if (recBtn) {
+          recBtn.addEventListener('click', async () => {
+            if (!rtc.connected || !rtc.roomId) return;
+            setVoiceDiag('Tüm bağlantılar yenileniyor...');
+            Object.keys(rtc.peers).forEach((uid) => cleanupPeer(uid));
+            const snap = await db.ref(`voice/${rtc.roomId}`).once('value');
+            const others = Object.keys(snap.val() || {}).filter((uid) => uid !== me.uid);
+            for (const uid of others) await createOfferTo(uid);
+          });
+        }
 
         $('btn-dm-voice-call').addEventListener('click', () => inviteDmCall(false));
         $('btn-dm-video-call').addEventListener('click', () => inviteDmCall(true));
